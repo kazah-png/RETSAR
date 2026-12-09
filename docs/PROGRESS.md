@@ -345,6 +345,23 @@ service, and no Windows session or device API is touched. This translation is th
 foundation a future `WindowsSeatExecutor` would use when the bridge provides real
 connection events; it does **not** by itself establish a native seat.
 
+[`1183433`](https://github.com/kazah-png/RETSAR/commit/1183433) then adds
+`src/rds/windows_bridge_executor.hpp`, a `SeatExecutor` that consumes the mapping via a
+`SeatBridge` seam (a thin adapter over `IRetsarRdsLabControl`) and drives
+acquire/release/ownership/query through the same conservative translation. It advertises
+no physical capability: `sessionLifecycle`, `assignOutputs`, `independentInput`,
+`seatLifecycle`, and `systemBackend` all stay unsupported/unimplemented, and it never
+claims to have created or owned a real Windows seat.
+
+`tests/windows_bridge_executor_tests.cpp` runs **16 inert checks** (warnings as errors,
+wired into `build.ps1 -RdsTests`) with a fake `SeatBridge` covering accepted connections
+(→ `Created` receipt but `Ownership::Unknown`), missing connection-id (→ `Uncertain`),
+logon errors (→ FINAL `NoEffect`), terminal close on release (→ `Released`), and
+no-signal attempts (→ `Uncertain`/`Unknown`). This is adapter *logic* only, driven by a
+fake bridge: no COM objects, no RDS service, and no Windows session/device API is
+touched. The real `IRetsarRdsLabControl` adapter and the supervised live run remain the
+operator's verification step.
+
 ## Unverified capabilities
 
 The available evidence does not establish:
