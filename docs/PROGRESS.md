@@ -374,6 +374,18 @@ runs **5 inert null-safe wiring checks** (warnings as errors, wired into
 the actual listener in an RDS lab - remains the operator's supervised verification step
 and is not performed here.
 
+[`3cc8785`](https://github.com/kazah-png/RETSAR/commit/3cc8785) wires the layered stack to
+the **real bridge binary** through `src/lab/rds_bridge_harness.cpp`. The harness loads
+`dist/lab/RETSAR-RdsBridge.dll`, binds the adapter and runs **6 inert checks** directly
+against that binary: a WINDOWS stack domain, a real bridge control bound with a provider
+epoch, no exposed physical capability, engine `Prepare` closed at the capability gate,
+nothing persisted and no provider/control call issued before the gate, and a status that
+never claims an operational multiseat. It is compiled and executed by `build.ps1 -RdsTests`
+(warnings as errors) inside the RDS laboratory ramal. This validates layer wiring against the
+real DLL rather than a source fake. It performs no `TermService` work, session creation,
+`StartListen`, or device mutation: proving and owning a live seat remains the operator's
+supervised step.
+
 ## Unverified capabilities
 
 The available evidence does not establish:
