@@ -325,6 +325,26 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\guest_provider_b
 
 The suite prints individual outcomes and identifies unexercised branches. Temporary artifacts are written under `build/` and CLI reports under `reports/`; those directories are not published source. The CLI validation report includes the hash of the checked local executable.
 
+## Bridge RDS -> lifecycle ownership mapping (inert, header-only)
+
+[`b677616`](https://github.com/kazah-png/RETSAR/commit/b677616) adds a **pure**, header-only
+translation (`src/rds/bridge_ownership.hpp`) that maps a laboratory RDS bridge outcome
+(`ExperimentOutcome` + connection fields) to the `SeatLifecycleEngine` contract states
+(`AcquireState`, `Ownership`, `QueryState`, `ReleaseState`). It is deliberately
+**conservative**: it never manufactures `Owned` ownership from the lab bridge (which,
+per its own contract comment, cannot prove physical ownership), never infers an
+`Absent` resource without a terminal event, and returns `Unknown`/`Uncertain` for
+anything not positively established. Absence of proof is not treated as proof of
+absence.
+
+`tests/bridge_ownership_tests.cpp` runs **24 inert checks** (compiled with warnings as
+errors, wired into `build.ps1 -RdsTests`) covering accepted connections, logon errors,
+pre-connect cancellation, terminal close/broken connection, missing connection-id, and
+`decodeOutcome` round-tripping. This is mapping *logic* only: no COM objects, no RDS
+service, and no Windows session or device API is touched. This translation is the
+foundation a future `WindowsSeatExecutor` would use when the bridge provides real
+connection events; it does **not** by itself establish a native seat.
+
 ## Unverified capabilities
 
 The available evidence does not establish:
