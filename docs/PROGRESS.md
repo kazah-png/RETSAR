@@ -362,6 +362,18 @@ fake bridge: no COM objects, no RDS service, and no Windows session/device API i
 touched. The real `IRetsarRdsLabControl` adapter and the supervised live run remain the
 operator's verification step.
 
+[`98e1b1d`](https://github.com/kazah-png/RETSAR/commit/98e1b1d) completes the in-process
+glue by adding the **real adapter** `LabBridgeSeatPort`
+(`src/rds/lab_bridge_seat_port.hpp`) that forwards `StartExperiment`/`Continue`/`Cancel`
+to `IRetsarRdsLabControl`, then decodes the bridge outcome and drains terminal events
+into the same conservative `BridgeOwnershipView`. `tests/lab_bridge_seat_port_tests.cpp`
+runs **5 inert null-safe wiring checks** (warnings as errors, wired into
+`build.ps1 -RdsTests`). The three layers are now connected: bridge → adapter
+(`LabBridgeSeatPort`) → conservative mapping → `SeatExecutor` (`WindowsBridgeSeatExecutor`)
+→ `SeatLifecycleEngine`. Connecting this stack to a **live** `IRetsarRdsLabControl` run -
+the actual listener in an RDS lab - remains the operator's supervised verification step
+and is not performed here.
+
 ## Unverified capabilities
 
 The available evidence does not establish:

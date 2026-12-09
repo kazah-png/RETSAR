@@ -160,6 +160,10 @@ try {
    if($LASTEXITCODE -ne 0){throw 'Lab bridge seat port test compilation failed.'}
    & "$base\build\RETSAR-lab-bridge-port-tests.exe"
    if($LASTEXITCODE -ne 0){throw 'Lab bridge seat port tests failed.'}
+   & "$vc\bin\Hostx64\x64\cl.exe" /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /O2 /MT @inc "$base\tests\windows_bridge_lifecycle_tests.cpp" "$base\src\lifecycle.cpp" "$base\src\journal.cpp" "/Fe:$base\build\RETSAR-windows-bridge-lifecycle-tests.exe" /link /SUBSYSTEM:CONSOLE @libs user32.lib bcrypt.lib
+   if($LASTEXITCODE -ne 0){throw 'Windows bridge lifecycle integration test compilation failed.'}
+   & "$base\build\RETSAR-windows-bridge-lifecycle-tests.exe"
+   if($LASTEXITCODE -ne 0){throw 'Windows bridge lifecycle integration tests failed.'}
   }
  }
  if($Test){
