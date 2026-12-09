@@ -1,5 +1,11 @@
 # Roadmap
 
+## Direction (Windows client, not Server)
+
+RETSAR targets the **client Windows on the computer it runs on** (Core/workstation SKUs) — a single computer serving multiple independent seats, with no separate Windows Server, no RDS CALs and no extra hardware. The user's own Windows is the host.
+
+The `WTSProtocol`/`IRetsarRdsLabControl` bridge and its disposable Server guest are **research only** ([NATIVE-BACKEND.md](NATIVE-BACKEND.md), [RDS-BRIDGE.md](RDS-BRIDGE.md)): they explore the SDK's session API but are **not** the product path. They require an RD Session Host, which contradicts this direction, so they are kept separate and are not a dependency for the seats below. The reusable engine layers (conservative ownership mapping, `SeatLifecycleEngine`, `SeatExecutor`) are backend-agnostic and carry over.
+
 RETSAR aims to provide functional, general-purpose Windows desktops on one computer, with explicit session, display and input management. Browsing, productivity, development, media and automation are intended use cases, not blanket compatibility claims. A gaming/automation pilot is one validation case rather than the product definition. This roadmap uses acceptance criteria; it is not a completion percentage or a delivery schedule.
 
 ## Available foundation · 0.2.0-engine-preview
