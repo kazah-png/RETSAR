@@ -37,6 +37,8 @@ The allocation-free routing policy in `src/lab/input-routing` is tested with syn
 
 The `seat_input_allocator.hpp` step adds inert multi-seat bookkeeping (41 checks, including three simultaneous pairs and in-place seat growth): one device belongs to at most one seat, a child seat is admission-eligible only once it owns a keyboard and a mouse, and an invariant sweep rejects double-assignment. It is policy only; it does not intercept input, assign a session, or prove physical exclusivity.
 
+A pure decoder (`windows_input_decode.hpp, 21 checks`) turns PS/2 scan-code make/break (with E0/E1 banks) and 3-byte relative mouse packets into the router's Event model; the stateful mouse decoder emits explicit button-up so the held-owner logic can release correctly. It is byte-level transform only: no Windows input API, hook, driver or session is touched.
+
 The accompanying KMDF adapter is a pass-through source experiment. It has compiled and linked as an unsigned x64 kernel driver with the reviewed local WDK; a negative build check rejects enabling its routing gate. Its routing gate is disabled. It supplies no installation INF, assignment command or activation endpoint. Compilation does not install, sign, load or attach it to any input stack. There is no production broker or authenticated child receiver behind this adapter yet.
 
 ## Remaining integration gates
