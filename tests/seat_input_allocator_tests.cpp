@@ -53,9 +53,28 @@ void Rejections() {
     check(a.Consistent(), "still consistent after rejected ops");
     check(!a.RegisterChildSeat(1, 4), "second register on taken seat refused");
 }
+void MultiSeatSimultaneous() {
+    SeatInputAllocator<> a(1);
+    check(a.RegisterChildSeat(1, 21), "child 1 registered");
+    check(a.RegisterChildSeat(2, 22), "child 2 registered");
+    check(a.RegisterChildSeat(3, 23), "child 3 registered");
+    // Three independent pairs, exclusive devices each.
+    check(a.Assign(0, 1, 100, K) && a.Assign(1, 1, 101, M), "seat 1 pair");
+    check(a.Assign(2, 2, 102, K) && a.Assign(3, 2, 103, M), "seat 2 pair");
+    check(a.Assign(4, 3, 104, K) && a.Assign(5, 3, 105, M), "seat 3 pair");
+    check(a.ChildEligible(1) && a.ChildEligible(2) && a.ChildEligible(3), "all three seats eligible concurrently");
+    check(a.Consistent(), "three-seat allocator is consistent");
+    check(a.SeatOf(0) == 1 && a.SeatOf(2) == 2 && a.SeatOf(4) == 3, "each device on its own seat");
+    // A seat can be grown with another keyboard of its own.
+    check(a.Assign(6, 2, 106, K), "extra device can be assigned to an existing seat");
+    check(a.Seat(2).keyboardCount == 2, "second keyboard tallied for seat 2");
+    a.Release(2);
+    check(a.Seat(2).keyboardCount == 1, "release decrements the seated keyboard count");
+    check(a.ChildEligible(2), "seat 2 stays eligible with its original mouse + remaining keyboard");
+}
 }
 int main() {
-    Basic(); Pairing(); Exclusivity(); Rejections();
+    Basic(); Pairing(); Exclusivity(); Rejections(); MultiSeatSimultaneous();
     std::cout << "TOTAL " << passed << " passed, " << failed << " failed. "
                  "Seat assignment bookkeeping only; no input intercept, driver, "
                  "broker, session or physical exclusivity is established.\n";
