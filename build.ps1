@@ -85,7 +85,7 @@ try {
   if($LASTEXITCODE -ne 0){throw 'Physical display inert help failed.'}
  }
  if($Test -or $Desktop -or $PhysicalSeatLab){
-  foreach($contract in @('physical_display','physical_input_inventory','physical_input_router','seat_input_allocator','seat_assignment_integration')){
+  foreach($contract in @('physical_display','physical_input_inventory','physical_input_router','seat_input_allocator','seat_assignment_integration','windows_input_decode')){
    & "$vc\bin\Hostx64\x64\cl.exe" /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /O2 /MT @inc "$base\tests\${contract}_tests.cpp" "/Fe:$base\build\RETSAR-${contract}-tests.exe" /link /SUBSYSTEM:CONSOLE @libs user32.lib setupapi.lib cfgmgr32.lib
    if($LASTEXITCODE -ne 0){throw "Physical resource test compilation failed: $contract"}
    & "$base\build\RETSAR-${contract}-tests.exe"
