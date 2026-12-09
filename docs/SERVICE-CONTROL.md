@@ -70,6 +70,8 @@ The pipe handler only enqueues commands or copies a bounded snapshot. A separate
 
 A successful controller process exit means a valid response was received and printed. It is not connection success. Inspect `state`, `result`, the separate original HRESULTs for OnConnected/GetConnectionId/OnReady, their acceptance fields, and cancellation results. `E_PENDING` denotes an unfinished step. A queued cancellation flag does not establish that `BrokenConnection` has run or succeeded.
 
+A small reproducible wrapper, [run-rds-evidence.ps1](../lab/run-rds-evidence.ps1), validates the bridge artifacts, reports the running TermService, and prepares a timestamped evidence report. Without `-Dispatch` it only checks preconditions (safe on any host). With `-Dispatch -RunId <receipt run id>` it fires the single `--start` attempt against that registered listener and records the result verbatim; the run id must be the activation receipt's registered value, and the script refuses to dispatch without it or with a malformed id. It still never claims a created session.
+
 The JSON report contains operation/state information, HRESULTs, connection IDs and a bounded event list. When a session identity is observed, it retains both numeric ID and GUID; neither observation proves creation or ownership. `sessionOwnershipProven` remains false. No account name, password, authentication token, RDS settings payload or connection payload is carried by this interface. Diagnostic identifiers and ETW files still require review before publication.
 
 ## Lifetime, stop and failure behavior

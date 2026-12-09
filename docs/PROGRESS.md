@@ -386,6 +386,16 @@ real DLL rather than a source fake. It performs no `TermService` work, session c
 `StartListen`, or device mutation: proving and owning a live seat remains the operator's
 supervised step.
 
+[`run-rds-evidence.ps1`](../lab/run-rds-evidence.ps1) is a small reproducible wrapper for the
+controlled service experiment. Without `-Dispatch` it validates the bridge artifacts, reports
+the running `TermService` and writes a timestamped evidence report without firing anything
+(safe on any host). With `-Dispatch -RunId <receipt run id>` it fires the single `--start`
+attempt against the registered listener and records the result verbatim. It requires the
+registration receipt's run id and refuses to dispatch without it. It validates syntax under
+`/W4`-style parsing and the three local paths (no id / malformed id / valid id without
+dispatch) behave as documented. It never claims a created session; the current bridge still
+returns its licensing/connection error until the P0 contracts are implemented.
+
 ## Unverified capabilities
 
 The available evidence does not establish:
