@@ -148,6 +148,10 @@ try {
    if($LASTEXITCODE -ne 0){throw 'The in-process MOCK RDS harness compilation failed.'}
    & "$base\build\RETSAR-rds-bridge-tests.exe" "$base\dist\lab\RETSAR-RdsBridge.dll"
    if($LASTEXITCODE -ne 0){throw 'The in-process MOCK RDS contract tests failed.'}
+   & "$vc\bin\Hostx64\x64\cl.exe" /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /O2 /MT @inc "$base\src\lab\rds_bridge_harness.cpp" "$base\src\lifecycle.cpp" "$base\src\journal.cpp" "/Fe:$base\build\RETSAR-rds-bridge-harness.exe" /link /SUBSYSTEM:CONSOLE @libs ole32.lib user32.lib bcrypt.lib advapi32.lib
+   if($LASTEXITCODE -ne 0){throw 'RDS bridge harness compilation failed.'}
+   & "$base\build\RETSAR-rds-bridge-harness.exe" "$base\dist\lab\RETSAR-RdsBridge.dll"
+   if($LASTEXITCODE -ne 0){throw 'RDS bridge harness (real bridge binary) checks failed.'}
    & "$vc\bin\Hostx64\x64\cl.exe" /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /O2 /MT @inc "$base\tests\bridge_ownership_tests.cpp" "/Fe:$base\build\RETSAR-bridge-ownership-tests.exe" /link /SUBSYSTEM:CONSOLE @libs ole32.lib advapi32.lib
    if($LASTEXITCODE -ne 0){throw 'Bridge ownership mapping test compilation failed.'}
    & "$base\build\RETSAR-bridge-ownership-tests.exe"
