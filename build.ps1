@@ -152,6 +152,10 @@ try {
    if($LASTEXITCODE -ne 0){throw 'Bridge ownership mapping test compilation failed.'}
    & "$base\build\RETSAR-bridge-ownership-tests.exe"
    if($LASTEXITCODE -ne 0){throw 'Bridge ownership mapping tests failed.'}
+   & "$vc\bin\Hostx64\x64\cl.exe" /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /O2 /MT @inc "$base\tests\windows_bridge_executor_tests.cpp" "/Fe:$base\build\RETSAR-windows-bridge-executor-tests.exe" /link /SUBSYSTEM:CONSOLE @libs ole32.lib advapi32.lib
+   if($LASTEXITCODE -ne 0){throw 'Windows bridge executor test compilation failed.'}
+   & "$base\build\RETSAR-windows-bridge-executor-tests.exe"
+   if($LASTEXITCODE -ne 0){throw 'Windows bridge executor tests failed.'}
   }
  }
  if($Test){
