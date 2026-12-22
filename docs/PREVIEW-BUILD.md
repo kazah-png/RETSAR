@@ -8,6 +8,19 @@ Extract the complete archive, preserving the `lab` subdirectory, and open `RETSA
 
 `RETSAR.exe` is the separate read-only core CLI. `lab/RETSAR-child-session-client.exe` is the experimental native desktop viewer. `SHA256SUMS.txt` identifies the files supplied by this build.
 
+Before opening the preview, the source checkout's verifier can check the
+extracted directory without launching any executables:
+
+```powershell
+python -B tools/verify_preview.py C:\path\to\extracted-preview
+```
+
+Run it from a trusted source checkout matching the build revision. It expects
+the six documented payloads and checksum manifest, rejects missing, extra,
+duplicate or malformed entries, and compares each payload's SHA-256 digest.
+CI performs this check on the staged directory before upload. This verifies
+package consistency, not publisher identity or Windows compatibility.
+
 ## Before opening an independent desktop
 
 Read the [Desktop guide](https://github.com/kazah-png/RETSAR/blob/main/docs/DESKTOP.md). The current viewer still requires the existing development receipt directory `D:\RETSAR-Lab\RETSAR\private`; it is not a general installer or an unattended service. Windows identity confirmation remains interactive.

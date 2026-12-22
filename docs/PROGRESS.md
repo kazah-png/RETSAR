@@ -2,6 +2,20 @@
 
 Progress is organized by capability and evidence. A compiled component, simulated transaction or existing session ID is not recorded as an operational native seat.
 
+## Desktop-preview package consistency
+
+The developer-preview workflow now checks the exact staged file inventory
+and every SHA-256 entry before uploading the artifact. The verifier is also
+available for an extracted package from a trusted source checkout.
+
+Eleven portable fixture tests passed on Python 3.12 using inert payloads:
+valid Windows and portable checksum formats, missing and extra files,
+modified content, missing and duplicate entries, malformed and noncanonical
+paths, nonregular files and an oversized manifest. Workflow YAML and step
+ordering were also checked. The existing Windows-only laboratory suite
+requires the Windows runner; these local fixture results neither establish
+a successful Windows build nor add evidence of a working physical seat.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.

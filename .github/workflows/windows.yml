@@ -114,6 +114,12 @@ jobs:
             }
           }
 
+      - name: Test preview package verification
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B -m unittest discover -s (Join-Path $env:GITHUB_WORKSPACE 'tools') -p test_verify_preview.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Preview verification tests failed.' }
+
       - name: Stage the developer preview
         run: |
           $ErrorActionPreference = 'Stop'
@@ -126,6 +132,12 @@ jobs:
           Get-ChildItem -LiteralPath $package -Recurse -File | Get-FileHash -Algorithm SHA256 |
             ForEach-Object { $_.Hash + '  ' + $_.Path.Substring($package.Length + 1).Replace('\', '/') } |
             Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Encoding utf8
+
+      - name: Verify the staged developer preview
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B (Join-Path $env:GITHUB_WORKSPACE 'tools\verify_preview.py') (Join-Path $env:RETSAR_CI_ROOT 'desktop-preview')
+          if ($LASTEXITCODE -ne 0) { throw 'Preview inventory or checksum validation failed.' }
 
       - name: Preserve the desktop preview build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

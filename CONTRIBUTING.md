@@ -27,6 +27,16 @@ To run the complete inert build/test configuration, keep the checkout on your pr
 
 Code, builds, reports and laboratory assets can remain on D:. Do not weaken file-policy checks just to make a test fixture use another volume. The [Windows workflow](.github/workflows/windows.yml) shows the authoritative CI invocation and the separate Python and PowerShell checks.
 
+The desktop-preview artifact verifier has its own portable, inert fixtures:
+
+```powershell
+python -B -m unittest discover -s tools -p test_verify_preview.py -v
+```
+
+CI also checks the actual staged payload and manifest before uploading the
+Windows preview. See [Preview build](docs/PREVIEW-BUILD.md) for the read-only
+verification command and its limits.
+
 Normal builds run help and inert tests; they must not connect a session, register a provider, install a driver or assign a device. Live experiments require an explicitly selected laboratory or supervised target and an exact cleanup plan. They are not part of CI.
 
 For interface changes, inspect the actual window at supported sizes and DPI settings. A `--preview` fixture is useful for layout checks but must remain visibly labeled as sample data. Record which view and state were checked; a screenshot alone does not prove that its actions work.
