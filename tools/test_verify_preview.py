@@ -1,4 +1,8 @@
 import hashlib
+import stat
+import struct
+import warnings
+import zipfile
 from pathlib import Path
 import subprocess
 import sys
@@ -112,6 +116,155 @@ class PreviewTests(unittest.TestCase):
     def run_cli(self):
         return subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(
             "verify_preview.py")), str(self.root)], text=True, capture_output=True)
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.archive = self.root / "preview.zip"
+        manifest = "\r\n".join(f"{hashlib.sha256(data).hexdigest()}  {name}"
+                               for name, data in PAYLOADS.items()) + "\r\n"
+        self.entries = list(PAYLOADS.items()) + [
+            ("SHA256SUMS.txt", manifest.encode("utf-8-sig"))]
+
+    def write_zip(self, entries=None, compression=zipfile.ZIP_DEFLATED):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(self.archive, "w", compression=compression) as output:
+                for name, data in self.entries if entries is None else entries:
+                    output.writestr(name, data)
+
+    def verify(self):
+        from verify_preview import verify_archive
+        return verify_archive(self.archive)
+
+    def run_cli(self):
+        return subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(
+            "verify_preview.py")), "--zip", str(self.archive)],
+            text=True, capture_output=True)
+
+    def test_valid_stored_deflated_with_optional_directory_without_extraction(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for directory in ([], [("lab/", b"")]):
+                with self.subTest(compression=compression, directory=directory):
+                    self.write_zip(list(reversed(self.entries)) + directory, compression)
+                    before = self.archive.read_bytes()
+                    self.assertEqual(self.verify(), 6)
+                    result = self.run_cli()
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    self.assertIn("6 files match", result.stdout)
+                    self.assertEqual(self.archive.read_bytes(), before)
+                    self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_missing_extra_duplicate_and_directory_payload(self):
+        variants = [self.entries[1:], self.entries + [("extra", b"x")],
+                    self.entries + [self.entries[0]],
+                    self.entries + [("lab/", b""), ("lab/", b"")],
+                    self.entries + [("lab/", b"not empty")],
+                    [(name + "/" if name == "LICENSE" else name, data)
+                     for name, data in self.entries]]
+        for entries in variants:
+            with self.subTest(entries=[name for name, _ in entries]):
+                self.write_zip(entries)
+                with self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_noncanonical_names_rejected_without_extraction(self):
+        for name in ("../outside", "/absolute", "C:/outside", "./LICENSE",
+                     "lab/../LICENSE", "lab\\RETSAR-child-session-client.exe",
+                     "license"):
+            with self.subTest(name=name):
+                self.write_zip(self.entries + [(name, b"extra")])
+                with self.assertRaises(ValueError):
+                    self.verify()
+                self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_metadata_rejects_nonregular_entries(self):
+        for mode, attr in ((stat.S_IFLNK, 0), (stat.S_IFIFO, 0),
+                           (stat.S_IFREG, stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                           (stat.S_IFREG, 0x10)):
+            with self.subTest(mode=mode, attr=attr):
+                info = zipfile.ZipInfo("LICENSE")
+                info.create_system = 3
+                info.external_attr = (mode | 0o644) << 16 | attr
+                self.write_zip([(info if name == "LICENSE" else name, data)
+                                for name, data in self.entries])
+                with self.assertRaisesRegex(ValueError, "file type"):
+                    self.verify()
+
+    def test_modified_bytes_rejected_even_with_valid_zip_crc(self):
+        self.write_zip([(name, b"changed" if name == "LICENSE" else data)
+                        for name, data in self.entries])
+        with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            self.verify()
+        self.assertEqual(self.run_cli().returncode, 1)
+
+    def test_invalid_checksums_and_manifest_size_use_shared_rules(self):
+        manifest = self.entries[-1][1]
+        for data in (manifest + manifest[3:], manifest.replace(b"  LICENSE", b"  ../LICENSE"),
+                     b"invalid", b"x"*8193, b"\xff"):
+            with self.subTest(data=data[:30]):
+                self.write_zip(self.entries[:-1] + [("SHA256SUMS.txt", data)])
+                with self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_size_bound_before_reading_members(self):
+        from unittest.mock import patch
+        self.write_zip()
+        with patch("verify_preview.MAX_ARCHIVE_BYTES", 1):
+            with self.assertRaisesRegex(ValueError, "too large"):
+                self.verify()
+        with patch("verify_preview.MAX_UNPACKED_BYTES", 1):
+            with self.assertRaisesRegex(ValueError, "too large"):
+                self.verify()
+
+    def test_bad_zip_and_bad_crc_have_plain_cli_failure(self):
+        self.archive.write_bytes(b"not an archive")
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Preview verification failed", result.stdout)
+        self.write_zip(compression=zipfile.ZIP_STORED)
+        data = self.archive.read_bytes()
+        self.assertIn(b"license", data)
+        self.archive.write_bytes(data.replace(b"license", b"LICENS!", 1))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CRC", result.stdout)
+
+    def test_declared_unpacked_length_must_match_stream(self):
+        self.write_zip(compression=zipfile.ZIP_STORED)
+        data = bytearray(self.archive.read_bytes())
+        pos = data.index(b"PK\x01\x02")  # First central-directory header.
+        size = struct.unpack_from("<I", data, pos + 24)[0]
+        struct.pack_into("<I", data, pos + 24, size + 1)
+        self.archive.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "length"):
+            self.verify()
+
+    def test_nul_suffix_and_encrypted_metadata_rejected(self):
+        self.write_zip()
+        data = self.archive.read_bytes()
+        # A name with a NUL and suffix can be normalized by ZIP readers.
+        # Replace an extra, same-length name in both local and central headers.
+        self.write_zip(self.entries + [("LICENSEmore", b"extra")])
+        self.archive.write_bytes(self.archive.read_bytes().replace(
+            b"LICENSEmore", b"LICENSE\x00ore"))
+        with self.assertRaisesRegex(ValueError, "archive path"):
+            self.verify()
+        data = bytearray(data)
+        pos = data.index(b"PK\x01\x02")
+        flags = struct.unpack_from("<H", data, pos + 8)[0]
+        struct.pack_into("<H", data, pos + 8, flags | 1)
+        self.archive.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Encrypted"):
+            self.verify()
+
+    def test_unsupported_compression_rejected(self):
+        self.write_zip(compression=zipfile.ZIP_BZIP2)
+        with self.assertRaisesRegex(ValueError, "compression"):
+            self.verify()
 
 
 if __name__ == "__main__":

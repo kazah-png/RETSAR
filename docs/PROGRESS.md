@@ -16,6 +16,29 @@ ordering were also checked. The existing Windows-only laboratory suite
 requires the Windows runner; these local fixture results neither establish
 a successful Windows build nor add evidence of a working physical seat.
 
+## Downloaded preview ZIP verification
+
+The same verifier now accepts `--zip path/to/preview.zip` to check a
+downloaded archive in place. It checks the unnormalized member names
+against the exact preview inventory before reading members, accepts
+either an explicit empty `lab/` directory entry or implicit directory
+paths, and rejects duplicate, nonregular, encrypted or unsupported
+compression entries. Stored/deflated archives and their declared total
+unpacked size are bounded to 128 MiB; the manifest remains limited to
+8 KiB. Member lengths are checked independently of ZIP CRCs, then the
+same manifest parser and streaming SHA-256 comparison used for the
+extracted directory are applied.
+
+**22 portable tests** passed on Python 3.12: the 11 existing directory
+fixtures and 11 new ZIP fixtures. The latter cover both compression
+modes, optional directory metadata, archive and unpacked limits,
+malformed or duplicate entries, NUL-containing names, altered content
+with a valid ZIP CRC, CRC failure and incorrect declared lengths.
+Checks use inert data and confirm that the archive is unchanged and no
+files are extracted. The existing Windows CI runs these tests before
+staging the preview. No executable, session, driver or display code was
+modified or run; the downloaded artifact itself was not tested locally.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.
