@@ -1,4 +1,5 @@
 import hashlib
+import os
 import stat
 import struct
 import warnings
@@ -119,14 +120,14 @@ class PreviewTests(unittest.TestCase):
         with patch("verify_preview.MAX_UNPACKED_BYTES", total):
             self.assertEqual(verify_preview(self.root), 6)
         with patch("verify_preview.MAX_UNPACKED_BYTES", total - 1):
-            with patch.object(Path, "open", side_effect=AssertionError("opened oversized preview")):
+            with patch("verify_preview.os.open", side_effect=AssertionError("opened oversized preview")):
                 with self.assertRaisesRegex(ValueError, "too large"):
                     verify_preview(self.root)
 
     def test_oversized_manifest_rejected_before_open(self):
         from unittest.mock import patch
         self.manifest.write_bytes(b"x" * 8193)
-        with patch.object(Path, "open", side_effect=AssertionError("opened oversized manifest")):
+        with patch("verify_preview.os.open", side_effect=AssertionError("opened oversized manifest")):
             with self.assertRaisesRegex(ValueError, "manifest is too large"):
                 verify_preview(self.root)
 
@@ -150,21 +151,94 @@ class PreviewTests(unittest.TestCase):
     def test_manifest_length_change_is_rejected(self):
         from unittest.mock import patch
         valid = self.manifest.read_bytes()
-        original_open = Path.open
+        original_open = os.open
         for initial in (b"x", valid + b"extra"):
             with self.subTest(initial_size=len(initial)):
                 self.manifest.write_bytes(initial)
 
                 def replace_before_open(path, *args, **kwargs):
                     if path == self.manifest:
-                        with original_open(path, "wb") as stream:
-                            stream.write(valid)
+                        path.write_bytes(valid)
                     return original_open(path, *args, **kwargs)
 
-                with patch.object(Path, "open", replace_before_open):
+                with patch("verify_preview.os.open", replace_before_open):
                     with self.assertRaisesRegex(ValueError, "length mismatch.*SHA256SUMS"):
                         verify_preview(self.root)
                 self.assertEqual(verify_preview(self.root), 6)
+
+    def test_same_size_replacement_after_inventory_is_detected(self):
+        from unittest.mock import patch
+        from verify_preview import _manifest_entries
+        target = self.root / "LICENSE"
+
+        def replace_same_bytes(data):
+            previous = target.stat()
+            replacement = self.root / "replacement"
+            replacement.write_bytes(PAYLOADS["LICENSE"])
+            # Keep bytes and length unchanged, but make the change visible
+            # even on a filesystem that cannot report stable file IDs.
+            os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns - 4_000_000_000))
+            replacement.replace(target)
+            return _manifest_entries(data)
+
+        with patch("verify_preview._manifest_entries", side_effect=replace_same_bytes):
+            with self.assertRaisesRegex(ValueError, "changed during verification.*LICENSE"):
+                verify_preview(self.root)
+        self.assertEqual(verify_preview(self.root), 6)
+
+    def test_descriptor_metadata_is_checked_at_open(self):
+        from unittest.mock import patch
+        target = self.root / "LICENSE"
+        original_open = os.open
+        changed = False
+
+        def replace_at_open(path, flags, *args, **kwargs):
+            nonlocal changed
+            if path == target and not changed:
+                changed = True
+                previous = target.stat()
+                replacement = self.root / "replacement"
+                replacement.write_bytes(PAYLOADS["LICENSE"])
+                os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns - 4_000_000_000))
+                replacement.replace(target)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch("verify_preview.os.open", side_effect=replace_at_open):
+            with self.assertRaisesRegex(ValueError, "changed during verification.*LICENSE"):
+                verify_preview(self.root)
+        self.assertTrue(changed)
+        self.assertEqual(verify_preview(self.root), 6)
+
+    def test_already_verified_file_change_detected_at_final_inventory(self):
+        from unittest.mock import patch
+        from verify_preview import _check_digest
+        target = self.root / "LICENSE"
+
+        def mutate_after_first_hash(stream, name, digest, length=None):
+            _check_digest(stream, name, digest, length)
+            if name == "README.md":
+                previous = target.stat()
+                target.write_bytes(PAYLOADS["LICENSE"])
+                os.utime(target, ns=(previous.st_atime_ns, previous.st_mtime_ns - 4_000_000_000))
+
+        with patch("verify_preview._check_digest", side_effect=mutate_after_first_hash):
+            with self.assertRaisesRegex(ValueError, "changed during verification.*LICENSE"):
+                verify_preview(self.root)
+        self.assertEqual(verify_preview(self.root), 6)
+
+    def test_inventory_change_after_hashing_is_detected(self):
+        from unittest.mock import patch
+        from verify_preview import _check_digest
+        extra = self.root / "extra.txt"
+
+        def add_after_hash(stream, name, digest, length=None):
+            _check_digest(stream, name, digest, length)
+            if name == sorted(PAYLOADS)[-1]:
+                extra.write_bytes(b"not part of preview")
+
+        with patch("verify_preview._check_digest", side_effect=add_after_hash):
+            with self.assertRaisesRegex(ValueError, "Unexpected root inventory"):
+                verify_preview(self.root)
 
     def test_digest_stops_on_first_oversized_chunk(self):
         from verify_preview import _check_digest
@@ -290,6 +364,30 @@ class ArchiveTests(unittest.TestCase):
         with patch("verify_preview.MAX_UNPACKED_BYTES", 1):
             with self.assertRaisesRegex(ValueError, "too large"):
                 self.verify()
+
+    def test_archive_replacement_after_initial_metadata_is_detected(self):
+        from unittest.mock import patch
+        from verify_preview import _require_type
+        self.write_zip()
+        original = self.archive.read_bytes()
+        changed = False
+
+        def replace_after_stat(path, expected):
+            nonlocal changed
+            info = _require_type(path, expected)
+            if path == self.archive and not changed:
+                changed = True
+                replacement = self.root / "replacement.zip"
+                replacement.write_bytes(original)
+                os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns - 4_000_000_000))
+                replacement.replace(path)
+            return info
+
+        with patch("verify_preview._require_type", side_effect=replace_after_stat):
+            with self.assertRaisesRegex(ValueError, "changed during verification.*preview.zip"):
+                self.verify()
+        self.assertEqual(self.verify(), 6)
+        self.assertEqual(self.archive.read_bytes(), original)
 
     def test_bad_zip_and_bad_crc_have_plain_cli_failure(self):
         self.archive.write_bytes(b"not an archive")

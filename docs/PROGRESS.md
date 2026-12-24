@@ -55,6 +55,26 @@ reading of a synthetic oversized stream. No session or executable code
 was changed or run. The checks are local package consistency checks,
 not atomic filesystem snapshots or publisher authentication.
 
+## Observable file changes during preview verification
+
+The directory inventory now retains the original file metadata rather than
+just lengths. Both directory and ZIP verification open a checked read-only
+file descriptor, compare the regular-file type, length, available file
+identity and modification/change timestamps against the inventory, and
+repeat the checks after reading. The ZIP size bound comes from that same
+initial file observation. Directory verification repeats the exact
+inventory before declaring success, detecting a change to an earlier file
+while a later one is hashed. Existing length, CRC and digest checks remain.
+
+**32 portable tests** passed on Python 3.12.16; five new regressions failed
+against the old verifier and now pass. They cover same-size replacements
+before and at open, a change to an already hashed file, an added inventory
+entry and replacement of a ZIP after its initial metadata check. All
+fixtures are inert, with no executable, session, display or driver code
+changed or run. This detects observable changes; it is not an atomic
+filesystem snapshot or publisher authentication. Filesystem metadata may
+not uniquely identify every replacement.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.

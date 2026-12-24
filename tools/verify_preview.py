@@ -5,6 +5,7 @@ launches the included executables or calls any Windows session APIs.
 """
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -26,16 +27,46 @@ FILES = frozenset({
 LINE = re.compile(r"([0-9a-fA-F]{64})  (.+)")
 
 
-def _require_type(path: Path, expected) -> os.stat_result:
-    info = path.lstat()
-    # Do not follow symlinks or Windows reparse points (including junctions).
+def _check_type(info: os.stat_result, name: str, expected) -> None:
     if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or not expected(info.st_mode)):
-        raise ValueError(f"Unexpected file type: {path.name}")
+        raise ValueError(f"Unexpected file type: {name}")
+
+
+def _require_type(path: Path, expected) -> os.stat_result:
+    # Do not follow symlinks or Windows reparse points (including junctions).
+    info = path.lstat()
+    _check_type(info, path.name, expected)
     return info
 
 
-def _inventory(root: Path) -> dict[str, int]:
+def _check_snapshot(info: os.stat_result, original: os.stat_result, name: str) -> None:
+    _check_type(info, name, stat.S_ISREG)
+    if info.st_size != original.st_size:
+        raise ValueError(f"Payload length mismatch: {name}")
+    # File IDs may be unavailable on some filesystems. In that case the
+    # timestamps and length still provide a consistency check, not a proof.
+    if ((info.st_ino and original.st_ino and not os.path.samestat(info, original))
+            or info.st_mtime_ns != original.st_mtime_ns
+            or info.st_ctime_ns != original.st_ctime_ns):
+        raise ValueError(f"File changed during verification: {name}")
+
+
+@contextmanager
+def _open_checked(path: Path, original: os.stat_result, name: str):
+    """Use one checked file descriptor, detecting observable changes around reads."""
+    _check_snapshot(_require_type(path, stat.S_ISREG), original, name)
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as stream:
+        _check_snapshot(os.fstat(stream.fileno()), original, name)
+        yield stream
+        _check_snapshot(os.fstat(stream.fileno()), original, name)
+        _check_snapshot(_require_type(path, stat.S_ISREG), original, name)
+
+
+def _inventory(root: Path) -> dict[str, os.stat_result]:
     _require_type(root, stat.S_ISDIR)
     expected_root = {name for name in FILES if "/" not in name} | {"lab", MANIFEST}
     actual_root = {entry.name for entry in root.iterdir()}
@@ -48,13 +79,13 @@ def _inventory(root: Path) -> dict[str, int]:
     if actual_lab != expected_lab:
         raise ValueError(f"Unexpected lab inventory: missing {sorted(expected_lab - actual_lab)}, "
                          f"extra {sorted(actual_lab - expected_lab)}")
-    sizes = {name: _require_type(root / name, stat.S_ISREG).st_size
-             for name in FILES | {MANIFEST}}
-    if sizes[MANIFEST] > MAX_MANIFEST_BYTES:
+    inventory = {name: _require_type(root / name, stat.S_ISREG)
+                 for name in FILES | {MANIFEST}}
+    if inventory[MANIFEST].st_size > MAX_MANIFEST_BYTES:
         raise ValueError("Checksum manifest is too large")
-    if sum(sizes.values()) > MAX_UNPACKED_BYTES:
+    if sum(info.st_size for info in inventory.values()) > MAX_UNPACKED_BYTES:
         raise ValueError("Unpacked preview is too large")
-    return sizes
+    return inventory
 
 
 def _manifest_entries(data: bytes) -> dict[str, str]:
@@ -100,15 +131,21 @@ def _check_digest(stream, name: str, expected: str,
 
 def verify_preview(root: Path) -> int:
     """Check all six expected payload files; return their count on success."""
-    sizes = _inventory(root)
-    with (root / MANIFEST).open("rb") as stream:
-        data = stream.read(sizes[MANIFEST] + 1)
-    if len(data) != sizes[MANIFEST]:
+    inventory = _inventory(root)
+    manifest_info = inventory[MANIFEST]
+    with _open_checked(root / MANIFEST, manifest_info, MANIFEST) as stream:
+        data = stream.read(manifest_info.st_size + 1)
+    if len(data) != manifest_info.st_size:
         raise ValueError("Payload length mismatch: " + MANIFEST)
     entries = _manifest_entries(data)
     for name in sorted(FILES):
-        with (root / name).open("rb") as stream:
-            _check_digest(stream, name, entries[name], sizes[name])
+        info = inventory[name]
+        with _open_checked(root / name, info, name) as stream:
+            _check_digest(stream, name, entries[name], info.st_size)
+    # An earlier file may change while a later file is being hashed.
+    final = _inventory(root)
+    for name in sorted(inventory):
+        _check_snapshot(final[name], inventory[name], name)
     return len(entries)
 
 
@@ -151,11 +188,11 @@ def _archive_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 
 def verify_archive(path: Path) -> int:
     """Check a downloaded flat preview ZIP in place, without extracting it."""
-    _require_type(path, stat.S_ISREG)
-    if path.stat().st_size > MAX_ARCHIVE_BYTES:
+    info = _require_type(path, stat.S_ISREG)
+    if info.st_size > MAX_ARCHIVE_BYTES:
         raise ValueError("Preview archive is too large")
     try:
-        with zipfile.ZipFile(path, "r") as archive:
+        with _open_checked(path, info, path.name) as source, zipfile.ZipFile(source, "r") as archive:
             members = _archive_members(archive)
             if "lab/" in members:
                 with archive.open(members["lab/"]) as stream:

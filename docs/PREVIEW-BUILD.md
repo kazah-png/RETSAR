@@ -32,10 +32,17 @@ entries, verifies member lengths and CRCs as well as payload hashes, and
 bounds ZIP size to 128 MiB. Both modes also cap the combined payload and
 manifest size at 128 MiB and the manifest at 8 KiB before reading content.
 Directory verification compares the bytes read with the inventoried lengths;
-a growing stream stops after at most one extra byte. Use an unchanged
-package during verification: this is not a filesystem snapshot or a
-signature check. No files are extracted or executed. CI tests both verifier paths with inert fixtures
-and checks the actual staged directory before upload. This verifies
+a growing stream stops after at most one extra byte. Both modes use a
+checked file descriptor for reads and compare regular-file type, byte
+length, available file identity and modification/change timestamps before
+and after reading. Directory mode checks the complete inventory again
+before reporting success. Observable replacements or changes therefore
+fail even when the new content has the same length and checksum.
+Use an unchanged package during verification: metadata availability and
+resolution vary by filesystem, and this is not an atomic filesystem
+snapshot or a signature check. No files are extracted or executed.
+CI tests both verifier paths with inert fixtures and checks the actual
+staged directory before upload. This verifies
 package consistency, not publisher identity or Windows compatibility.
 
 ## Before opening an independent desktop
