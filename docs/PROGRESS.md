@@ -39,6 +39,22 @@ files are extracted. The existing Windows CI runs these tests before
 staging the preview. No executable, session, driver or display code was
 modified or run; the downloaded artifact itself was not tested locally.
 
+## Extracted preview size and length bounds
+
+Directory verification now applies the same 128 MiB combined unpacked
+size limit as ZIP verification, with the 8 KiB manifest cap checked
+before opening any payload. File sizes come from the existing nonregular
+file checks. The manifest and streaming SHA-256 reader check actual
+length against that inventory; reads stop after at most one byte
+beyond the expected size rather than continuing through a growing file.
+
+**27 portable tests** passed on Python 3.12.16: the previous 22 plus
+five regressions for the exact combined-size boundary, pre-open manifest
+limit, files or manifest changing length after inventory, and bounded
+reading of a synthetic oversized stream. No session or executable code
+was changed or run. The checks are local package consistency checks,
+not atomic filesystem snapshots or publisher authentication.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.

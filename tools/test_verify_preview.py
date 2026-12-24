@@ -113,6 +113,77 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too large"):
             verify_preview(self.root)
 
+    def test_exact_total_size_boundary_and_reject_before_open(self):
+        from unittest.mock import patch
+        total = sum(len(data) for data in PAYLOADS.values()) + self.manifest.stat().st_size
+        with patch("verify_preview.MAX_UNPACKED_BYTES", total):
+            self.assertEqual(verify_preview(self.root), 6)
+        with patch("verify_preview.MAX_UNPACKED_BYTES", total - 1):
+            with patch.object(Path, "open", side_effect=AssertionError("opened oversized preview")):
+                with self.assertRaisesRegex(ValueError, "too large"):
+                    verify_preview(self.root)
+
+    def test_oversized_manifest_rejected_before_open(self):
+        from unittest.mock import patch
+        self.manifest.write_bytes(b"x" * 8193)
+        with patch.object(Path, "open", side_effect=AssertionError("opened oversized manifest")):
+            with self.assertRaisesRegex(ValueError, "manifest is too large"):
+                verify_preview(self.root)
+
+    def test_size_changes_after_inventory_rejected_even_with_matching_hash(self):
+        from unittest.mock import patch
+        from verify_preview import _manifest_entries
+        target = self.root / "LICENSE"
+        for initial in (b"l", b"licenselonger"):
+            with self.subTest(initial=initial):
+                target.write_bytes(initial)
+
+                def restore_payload(data):
+                    target.write_bytes(PAYLOADS["LICENSE"])
+                    return _manifest_entries(data)
+
+                with patch("verify_preview._manifest_entries", side_effect=restore_payload):
+                    with self.assertRaisesRegex(ValueError, "length mismatch.*LICENSE"):
+                        verify_preview(self.root)
+                self.assertEqual(verify_preview(self.root), 6)
+
+    def test_manifest_length_change_is_rejected(self):
+        from unittest.mock import patch
+        valid = self.manifest.read_bytes()
+        original_open = Path.open
+        for initial in (b"x", valid + b"extra"):
+            with self.subTest(initial_size=len(initial)):
+                self.manifest.write_bytes(initial)
+
+                def replace_before_open(path, *args, **kwargs):
+                    if path == self.manifest:
+                        with original_open(path, "wb") as stream:
+                            stream.write(valid)
+                    return original_open(path, *args, **kwargs)
+
+                with patch.object(Path, "open", replace_before_open):
+                    with self.assertRaisesRegex(ValueError, "length mismatch.*SHA256SUMS"):
+                        verify_preview(self.root)
+                self.assertEqual(verify_preview(self.root), 6)
+
+    def test_digest_stops_on_first_oversized_chunk(self):
+        from verify_preview import _check_digest
+
+        class TwoReads:
+            def __init__(self):
+                self.reads = 0
+
+            def read(self, size):
+                self.reads += 1
+                if self.reads > 1:
+                    raise AssertionError("read continued after length exceeded")
+                return b"too long"
+
+        stream = TwoReads()
+        with self.assertRaisesRegex(ValueError, "length mismatch"):
+            _check_digest(stream, "LICENSE", hashlib.sha256(b"too long").hexdigest(), 1)
+        self.assertEqual(stream.reads, 1)
+
     def run_cli(self):
         return subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(
             "verify_preview.py")), str(self.root)], text=True, capture_output=True)

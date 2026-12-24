@@ -29,8 +29,12 @@ ZIP mode accepts the six payloads and manifest at the archive root (with
 the `lab/` directory entry optional). It accepts stored or deflated
 members, rejects encrypted, duplicate, noncanonical and nonregular
 entries, verifies member lengths and CRCs as well as payload hashes, and
-bounds both ZIP size and declared unpacked size to 128 MiB. No files are
-extracted or executed. CI tests both verifier paths with inert fixtures
+bounds ZIP size to 128 MiB. Both modes also cap the combined payload and
+manifest size at 128 MiB and the manifest at 8 KiB before reading content.
+Directory verification compares the bytes read with the inventoried lengths;
+a growing stream stops after at most one extra byte. Use an unchanged
+package during verification: this is not a filesystem snapshot or a
+signature check. No files are extracted or executed. CI tests both verifier paths with inert fixtures
 and checks the actual staged directory before upload. This verifies
 package consistency, not publisher identity or Windows compatibility.
 

@@ -6,6 +6,7 @@ launches the included executables or calls any Windows session APIs.
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import stat
@@ -25,15 +26,16 @@ FILES = frozenset({
 LINE = re.compile(r"([0-9a-fA-F]{64})  (.+)")
 
 
-def _require_type(path: Path, expected) -> None:
+def _require_type(path: Path, expected) -> os.stat_result:
     info = path.lstat()
     # Do not follow symlinks or Windows reparse points (including junctions).
     if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or not expected(info.st_mode)):
         raise ValueError(f"Unexpected file type: {path.name}")
+    return info
 
 
-def _inventory(root: Path) -> None:
+def _inventory(root: Path) -> dict[str, int]:
     _require_type(root, stat.S_ISDIR)
     expected_root = {name for name in FILES if "/" not in name} | {"lab", MANIFEST}
     actual_root = {entry.name for entry in root.iterdir()}
@@ -46,8 +48,13 @@ def _inventory(root: Path) -> None:
     if actual_lab != expected_lab:
         raise ValueError(f"Unexpected lab inventory: missing {sorted(expected_lab - actual_lab)}, "
                          f"extra {sorted(actual_lab - expected_lab)}")
-    for name in FILES | {MANIFEST}:
-        _require_type(root / name, stat.S_ISREG)
+    sizes = {name: _require_type(root / name, stat.S_ISREG).st_size
+             for name in FILES | {MANIFEST}}
+    if sizes[MANIFEST] > MAX_MANIFEST_BYTES:
+        raise ValueError("Checksum manifest is too large")
+    if sum(sizes.values()) > MAX_UNPACKED_BYTES:
+        raise ValueError("Unpacked preview is too large")
+    return sizes
 
 
 def _manifest_entries(data: bytes) -> dict[str, str]:
@@ -73,23 +80,35 @@ def _check_digest(stream, name: str, expected: str,
                   expected_length: int | None = None) -> None:
     hasher = hashlib.sha256()
     length = 0
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+    while True:
+        # Read at most one extra byte beyond the inventoried length. A
+        # growing file cannot turn verification into an unbounded stream.
+        limit = (1024 * 1024 if expected_length is None else
+                 min(1024 * 1024, expected_length - length + 1))
+        chunk = stream.read(limit)
+        if not chunk:
+            break
         length += len(chunk)
+        if expected_length is not None and length > expected_length:
+            raise ValueError(f"Payload length mismatch: {name}")
         hasher.update(chunk)
     if expected_length is not None and length != expected_length:
-        raise ValueError(f"Archive entry length mismatch: {name}")
+        raise ValueError(f"Payload length mismatch: {name}")
     if hasher.hexdigest() != expected:
         raise ValueError(f"Checksum mismatch: {name}")
 
 
 def verify_preview(root: Path) -> int:
     """Check all six expected payload files; return their count on success."""
-    _inventory(root)
+    sizes = _inventory(root)
     with (root / MANIFEST).open("rb") as stream:
-        entries = _manifest_entries(stream.read(MAX_MANIFEST_BYTES + 1))
+        data = stream.read(sizes[MANIFEST] + 1)
+    if len(data) != sizes[MANIFEST]:
+        raise ValueError("Payload length mismatch: " + MANIFEST)
+    entries = _manifest_entries(data)
     for name in sorted(FILES):
         with (root / name).open("rb") as stream:
-            _check_digest(stream, name, entries[name])
+            _check_digest(stream, name, entries[name], sizes[name])
     return len(entries)
 
 
