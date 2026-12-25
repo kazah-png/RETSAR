@@ -98,6 +98,27 @@ against the previous verifier. The Windows runner is the separate
 platform confirmation; local tests did not execute a Windows program or
 change session, display or driver code.
 
+## Observable directory changes during preview verification
+
+The extracted-preview inventory now retains the original by-name metadata
+of both the package root and the `lab/` directory. After hashing the
+six files, the verifier compares those directory identities (where
+available), modification/change times and Windows birthtime against
+the repeated inventory, and checks them again after the final enumeration.
+An entry added and removed during verification can otherwise leave
+precisely the original file inventory. Directory size and access time
+are deliberately ignored; neither is a payload length or comparable
+change timestamp. The existing per-file and ZIP checks remain unchanged.
+
+**36 portable tests** passed on Python 3.12.16; two new tests exercise
+transient entry changes in each directory and independently vary by-name
+identity, modification/change/birth timestamps, size and access time.
+Twelve previously accepted inconsistent observations are now rejected;
+size and access-time-only changes remain accepted. All fixtures are
+inert. This is observable metadata consistency, not an atomic filesystem
+snapshot or authentication. No Windows executable, session, display or
+driver code was changed or run locally.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.

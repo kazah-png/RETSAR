@@ -240,6 +240,66 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected root inventory"):
                 verify_preview(self.root)
 
+    def test_transient_directory_changes_with_restored_inventory_are_detected(self):
+        from unittest.mock import patch
+        from verify_preview import _check_digest
+
+        for directory, label in ((self.root, "."), (self.root / "lab", "lab")):
+            with self.subTest(directory=label):
+                previous = directory.lstat()
+
+                def transient_entry(stream, name, digest, length=None):
+                    _check_digest(stream, name, digest, length)
+                    if name == "README.md":
+                        temporary = directory / "temporary.txt"
+                        temporary.write_bytes(b"temporary")
+                        temporary.unlink()
+                        # Make the observed directory change explicit even on
+                        # filesystems with coarse timestamp resolution.
+                        os.utime(directory, ns=(previous.st_atime_ns,
+                                                previous.st_mtime_ns - 4_000_000_000))
+
+                with patch("verify_preview._check_digest", side_effect=transient_entry):
+                    with self.assertRaisesRegex(ValueError, "Directory changed during verification"):
+                        verify_preview(self.root)
+                self.assertEqual(verify_preview(self.root), 6)
+
+    def test_directory_metadata_must_match_by_name_not_size_or_atime(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from verify_preview import _require_type
+
+        for directory in (self.root, self.root / "lab"):
+            # Give the directory a stable synthetic identity and explicit
+            # birthtime; compare two path observations, never a descriptor.
+            original = directory.lstat()
+            fields = dict(st_mode=original.st_mode, st_size=original.st_size,
+                          st_ino=123, st_dev=456, st_mtime_ns=original.st_mtime_ns,
+                          st_ctime_ns=original.st_ctime_ns, st_atime_ns=original.st_atime_ns,
+                          st_birthtime_ns=777, st_file_attributes=0)
+            for key in ("st_ino", "st_dev", "st_mtime_ns", "st_ctime_ns", "st_birthtime_ns",
+                        "st_size", "st_atime_ns"):
+                with self.subTest(directory=directory.name, field=key):
+                    count = 0
+
+                    def by_path(path, expected):
+                        nonlocal count
+                        if path != directory:
+                            return _require_type(path, expected)
+                        count += 1
+                        info = fields.copy()
+                        if count > 1:
+                            info[key] += 1
+                        return SimpleNamespace(**info)
+
+                    with patch("verify_preview._require_type", side_effect=by_path), \
+                            patch("verify_preview._WINDOWS", True):
+                        if key in ("st_size", "st_atime_ns"):
+                            self.assertEqual(verify_preview(self.root), 6)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "Directory changed during verification"):
+                                verify_preview(self.root)
+
     def test_windows_path_and_descriptor_have_different_ctime(self):
         from types import SimpleNamespace
         from unittest.mock import patch

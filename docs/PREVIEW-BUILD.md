@@ -39,9 +39,14 @@ after reading. Path observations and descriptor observations also compare
 change timestamps within their respective sources; Windows Python 3.12
 can report creation time in path ctime and change time in descriptor
 ctime, so cross-source checks compare explicit birthtime when present
-instead. The descriptor and path remain checked independently. Directory mode checks the complete inventory again
-before reporting success. Observable replacements or changes therefore
-fail even when the new content has the same length and checksum.
+instead. The descriptor and path remain checked independently.
+Directory mode checks the complete inventory again before reporting
+success, and compares by-name directory identity and timestamps for
+both the preview root and `lab/` before and after the final enumeration.
+Directory size and access time are not payload length or change evidence.
+Observable replacements or changes therefore fail even when the new
+content has the same length and checksum, or an interim entry is removed
+before the final inventory.
 Use an unchanged package during verification: metadata availability and
 resolution vary by filesystem, and this is not an atomic filesystem
 snapshot or a signature check. No files are extracted or executed.

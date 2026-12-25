@@ -42,9 +42,11 @@ def _require_type(path: Path, expected) -> os.stat_result:
 
 
 def _check_snapshot(info: os.stat_result, original: os.stat_result, name: str,
-                    *, different_source: bool = False) -> None:
-    _check_type(info, name, stat.S_ISREG)
-    if info.st_size != original.st_size:
+                    *, different_source: bool = False, directory: bool = False) -> None:
+    _check_type(info, name, stat.S_ISDIR if directory else stat.S_ISREG)
+    # A directory's reported size is filesystem-specific and is not a
+    # payload length. Its identity and path timestamps are still comparable.
+    if not directory and info.st_size != original.st_size:
         raise ValueError(f"Payload length mismatch: {name}")
     # File IDs may be unavailable on some filesystems. In that case the
     # timestamps and length still provide a consistency check, not a proof.
@@ -60,7 +62,8 @@ def _check_snapshot(info: os.stat_result, original: os.stat_result, name: str,
             or info.st_mtime_ns != original.st_mtime_ns
             or (have_birth and birth != original_birth)
             or (compare_ctime and info.st_ctime_ns != original.st_ctime_ns)):
-        raise ValueError(f"File changed during verification: {name}")
+        kind = "Directory" if directory else "File"
+        raise ValueError(f"{kind} changed during verification: {name}")
 
 
 @contextmanager
@@ -79,14 +82,16 @@ def _open_checked(path: Path, original: os.stat_result, name: str):
         _check_snapshot(_require_type(path, stat.S_ISREG), original, name)
 
 
-def _inventory(root: Path) -> dict[str, os.stat_result]:
-    _require_type(root, stat.S_ISDIR)
+def _inventory(root: Path) -> tuple[dict[str, os.stat_result], dict[str, os.stat_result]]:
+    # Retain the by-name observations of both directories before reading
+    # their entries as well as the exact file inventory.
+    directories = {".": _require_type(root, stat.S_ISDIR)}
     expected_root = {name for name in FILES if "/" not in name} | {"lab", MANIFEST}
     actual_root = {entry.name for entry in root.iterdir()}
     if actual_root != expected_root:
         raise ValueError(f"Unexpected root inventory: missing {sorted(expected_root - actual_root)}, "
                          f"extra {sorted(actual_root - expected_root)}")
-    _require_type(root / "lab", stat.S_ISDIR)
+    directories["lab"] = _require_type(root / "lab", stat.S_ISDIR)
     expected_lab = {name.split("/")[1] for name in FILES if name.startswith("lab/")}
     actual_lab = {entry.name for entry in (root / "lab").iterdir()}
     if actual_lab != expected_lab:
@@ -98,7 +103,7 @@ def _inventory(root: Path) -> dict[str, os.stat_result]:
         raise ValueError("Checksum manifest is too large")
     if sum(info.st_size for info in inventory.values()) > MAX_UNPACKED_BYTES:
         raise ValueError("Unpacked preview is too large")
-    return inventory
+    return inventory, directories
 
 
 def _manifest_entries(data: bytes) -> dict[str, str]:
@@ -144,7 +149,7 @@ def _check_digest(stream, name: str, expected: str,
 
 def verify_preview(root: Path) -> int:
     """Check all six expected payload files; return their count on success."""
-    inventory = _inventory(root)
+    inventory, directories = _inventory(root)
     manifest_info = inventory[MANIFEST]
     with _open_checked(root / MANIFEST, manifest_info, MANIFEST) as stream:
         data = stream.read(manifest_info.st_size + 1)
@@ -156,9 +161,16 @@ def verify_preview(root: Path) -> int:
         with _open_checked(root / name, info, name) as stream:
             _check_digest(stream, name, entries[name], info.st_size)
     # An earlier file may change while a later file is being hashed.
-    final = _inventory(root)
+    final, final_directories = _inventory(root)
     for name in sorted(inventory):
         _check_snapshot(final[name], inventory[name], name)
+    # A transient entry change or a directory replacement can leave the
+    # final file names unchanged. Compare directory observations too,
+    # and repeat after the final enumeration, not just before it.
+    for name, original in directories.items():
+        _check_snapshot(final_directories[name], original, name, directory=True)
+        _check_snapshot(_require_type(root / name, stat.S_ISDIR), original,
+                        name, directory=True)
     return len(entries)
 
 
