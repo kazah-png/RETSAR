@@ -15,6 +15,7 @@ import zipfile
 import zlib
 
 
+_WINDOWS = os.name == "nt"
 MANIFEST = "SHA256SUMS.txt"
 MAX_MANIFEST_BYTES = 8192
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
@@ -40,15 +41,25 @@ def _require_type(path: Path, expected) -> os.stat_result:
     return info
 
 
-def _check_snapshot(info: os.stat_result, original: os.stat_result, name: str) -> None:
+def _check_snapshot(info: os.stat_result, original: os.stat_result, name: str,
+                    *, different_source: bool = False) -> None:
     _check_type(info, name, stat.S_ISREG)
     if info.st_size != original.st_size:
         raise ValueError(f"Payload length mismatch: {name}")
     # File IDs may be unavailable on some filesystems. In that case the
     # timestamps and length still provide a consistency check, not a proof.
+    # On Windows CPython 3.12+, by-name stat can preserve creation time
+    # in st_ctime while fstat reports the actual metadata change time.
+    # Compare creation time explicitly when both results expose it, and
+    # compare ctime only like-for-like (or on platforms without this split).
+    birth = getattr(info, "st_birthtime_ns", None)
+    original_birth = getattr(original, "st_birthtime_ns", None)
+    have_birth = _WINDOWS and birth is not None and original_birth is not None
+    compare_ctime = not (different_source and have_birth)
     if ((info.st_ino and original.st_ino and not os.path.samestat(info, original))
             or info.st_mtime_ns != original.st_mtime_ns
-            or info.st_ctime_ns != original.st_ctime_ns):
+            or (have_birth and birth != original_birth)
+            or (compare_ctime and info.st_ctime_ns != original.st_ctime_ns)):
         raise ValueError(f"File changed during verification: {name}")
 
 
@@ -60,9 +71,11 @@ def _open_checked(path: Path, original: os.stat_result, name: str):
              | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
-        _check_snapshot(os.fstat(stream.fileno()), original, name)
+        opened = os.fstat(stream.fileno())
+        _check_snapshot(opened, original, name, different_source=True)
+        _check_snapshot(_require_type(path, stat.S_ISREG), original, name)
         yield stream
-        _check_snapshot(os.fstat(stream.fileno()), original, name)
+        _check_snapshot(os.fstat(stream.fileno()), opened, name)
         _check_snapshot(_require_type(path, stat.S_ISREG), original, name)
 
 

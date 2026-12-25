@@ -75,6 +75,29 @@ changed or run. This detects observable changes; it is not an atomic
 filesystem snapshot or publisher authentication. Filesystem metadata may
 not uniquely identify every replacement.
 
+## Portable path and descriptor timestamps
+
+The Windows [CI run at 1675d17](https://github.com/kazah-png/RETSAR/actions/runs/51676834531)
+passed its earlier steps but failed package verification: unchanged
+files could report different ctime values through the path and the open
+descriptor. CPython 3.12's [path stat implementation](https://github.com/python/cpython/blob/v3.12.10/Modules/posixmodule.c#L2008-L2018)
+retains creation time in that field, while its
+[descriptor metadata conversion](https://github.com/python/cpython/blob/v3.12.10/Python/fileutils.c#L1026-L1046)
+can report the actual change time. The verifier now compares length,
+regular-file type, available identity, modification time and explicit
+birthtime across those sources; ctime is compared within each source
+before and after reading. Other platforms and runtimes without explicit
+Windows birthtime retain the original ctime comparison. No checksum,
+size, archive inventory or file-type checks are removed.
+
+**34 portable tests** passed on Python 3.12.16; two new tests exercise
+the differing timestamp representations on inert directory and ZIP
+fixtures, mismatched comparable fields and a change to the descriptor
+ctime during a read. The valid-package fixture reproduces the failure
+against the previous verifier. The Windows runner is the separate
+platform confirmation; local tests did not execute a Windows program or
+change session, display or driver code.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.

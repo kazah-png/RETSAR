@@ -240,6 +240,86 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected root inventory"):
                 verify_preview(self.root)
 
+    def test_windows_path_and_descriptor_have_different_ctime(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import verify_preview as verifier
+
+        original_require = verifier._require_type
+        original_fstat = os.fstat
+
+        def windows_metadata(info, descriptor):
+            # CPython 3.12's path stat preserves creation in ctime,
+            # while descriptor stat can return metadata change time.
+            birth = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+            return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                   st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_mtime_ns=info.st_mtime_ns,
+                                   st_ctime_ns=birth + (4_000_000_000 if descriptor else 0),
+                                   st_birthtime_ns=birth,
+                                   st_file_attributes=getattr(info, "st_file_attributes", 0))
+
+        def by_path(path, expected):
+            return windows_metadata(original_require(path, expected), False)
+
+        def by_descriptor(fd):
+            return windows_metadata(original_fstat(fd), True)
+
+        with tempfile.TemporaryDirectory() as external:
+            path = Path(external) / "preview.zip"
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name, payload in PAYLOADS.items():
+                    archive.writestr(name, payload)
+                archive.writestr("SHA256SUMS.txt", self.manifest.read_bytes())
+            with patch("verify_preview._require_type", side_effect=by_path), \
+                    patch("verify_preview.os.fstat", side_effect=by_descriptor), \
+                    patch("verify_preview._WINDOWS", True):
+                self.assertEqual(verify_preview(self.root), 6)
+                self.assertEqual(verifier.verify_archive(path), 6)
+
+    def test_windows_descriptor_comparison_retains_all_comparable_metadata(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from verify_preview import _open_checked
+
+        target = self.root / "LICENSE"
+        actual = target.lstat()
+        birth = getattr(actual, "st_birthtime_ns", actual.st_ctime_ns)
+        fields = dict(st_mode=actual.st_mode, st_size=actual.st_size,
+                      st_dev=actual.st_dev, st_ino=actual.st_ino,
+                      st_mtime_ns=actual.st_mtime_ns, st_ctime_ns=birth,
+                      st_birthtime_ns=birth,
+                      st_file_attributes=getattr(actual, "st_file_attributes", 0))
+        original = SimpleNamespace(**fields)
+        same_file = {**fields, "st_ctime_ns": birth + 4_000_000_000}
+
+        for key in ("st_size", "st_ino", "st_dev", "st_mtime_ns", "st_birthtime_ns"):
+            with self.subTest(field=key):
+                # Ensure a present inode remains present on platforms where
+                # inode metadata is not exposed by the filesystem.
+                baseline = {**same_file, "st_ino": 123, "st_dev": 456}
+                path_info = SimpleNamespace(**{**fields, "st_ino": 123, "st_dev": 456})
+                changed = SimpleNamespace(**{**baseline, key: baseline[key]+1})
+                with patch("verify_preview._WINDOWS", True), \
+                        patch("verify_preview._require_type", return_value=path_info), \
+                        patch("verify_preview.os.fstat", return_value=changed):
+                    with self.assertRaisesRegex(ValueError, "length mismatch|changed during verification"):
+                        with _open_checked(target, path_info, target.name):
+                            self.fail("mismatched descriptor was accepted")
+
+        # A change in the descriptor's ctime *during* a read is still
+        # rejected even if the by-name creation time has not changed.
+        after = SimpleNamespace(**{**same_file, "st_ctime_ns": birth+8_000_000_000})
+        entered = False
+        with patch("verify_preview._WINDOWS", True), \
+                patch("verify_preview._require_type", return_value=original), \
+                patch("verify_preview.os.fstat", side_effect=[SimpleNamespace(**same_file), after]):
+            with self.assertRaisesRegex(ValueError, "changed during verification"):
+                with _open_checked(target, original, target.name) as stream:
+                    entered = True
+                    self.assertEqual(stream.read(), PAYLOADS["LICENSE"])
+        self.assertTrue(entered)
+
     def test_digest_stops_on_first_oversized_chunk(self):
         from verify_preview import _check_digest
 
