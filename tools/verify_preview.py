@@ -110,7 +110,16 @@ def _manifest_entries(data: bytes) -> dict[str, str]:
     if len(data) > MAX_MANIFEST_BYTES:
         raise ValueError("Checksum manifest is too large")
     entries = {}
-    for number, line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+    # Only LF and CRLF delimit checksum records. str.splitlines() also
+    # treats several control characters and Unicode separators as lines,
+    # including a bare CR. Strip CR only from LF-terminated records and
+    # retain an optional final record without a newline.
+    terminated = data.decode("utf-8-sig").split("\n")
+    last = terminated.pop()
+    lines = [line.removesuffix("\r") for line in terminated]
+    if last:
+        lines.append(last)
+    for number, line in enumerate(lines, 1):
         match = LINE.fullmatch(line)
         if not match:
             raise ValueError(f"Malformed checksum at line {number}")

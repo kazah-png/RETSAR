@@ -25,6 +25,10 @@ python -B tools/verify_preview.py C:\path\to\extracted-preview
 Run it from a trusted source checkout matching the build revision. It expects
 the six documented payloads and checksum manifest, rejects missing, extra,
 duplicate or malformed entries, and compares each payload's SHA-256 digest.
+The manifest is UTF-8 with an optional leading BOM; record delimiters
+must be LF or CRLF, and the final record may omit its line ending.
+Bare CR, other control/Unicode separators, empty records and extra
+BOMs are not normalized into valid checksum entries.
 ZIP mode accepts the six payloads and manifest at the archive root (with
 the `lab/` directory entry optional). It accepts stored or deflated
 members, rejects encrypted, duplicate, noncanonical and nonregular

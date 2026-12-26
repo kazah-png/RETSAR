@@ -403,6 +403,64 @@ class PreviewTests(unittest.TestCase):
             "verify_preview.py")), str(self.root)], text=True, capture_output=True)
 
 
+class ManifestFramingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "preview"
+        (self.root / "lab").mkdir(parents=True)
+        for name, payload in PAYLOADS.items():
+            (self.root / name).write_bytes(payload)
+        self.archive = Path(self.temp.name) / "preview.zip"
+        self.manifest = self.root / "SHA256SUMS.txt"
+        self.lines = [f"{hashlib.sha256(payload).hexdigest()}  {name}"
+                      for name, payload in PAYLOADS.items()]
+
+    def write(self, data):
+        self.manifest.write_bytes(data)
+        with zipfile.ZipFile(self.archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, payload in PAYLOADS.items():
+                archive.writestr(name, payload)
+            archive.writestr(self.manifest.name, data)
+
+    def verify_both(self, data, valid):
+        from verify_preview import verify_archive
+        self.write(data)
+        before = self.archive.read_bytes()
+        for label, verify, path in (("directory", verify_preview, self.root),
+                                    ("ZIP", verify_archive, self.archive)):
+            with self.subTest(format=label, valid=valid, manifest=data):
+                if valid:
+                    self.assertEqual(verify(path), 6)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify(path)
+        self.assertEqual(self.manifest.read_bytes(), data)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_all_lf_crlf_boundaries_bom_and_optional_final_terminator(self):
+        from itertools import product
+        for separators in product(("\n", "\r\n"), repeat=5):
+            text = "".join(line + sep for line, sep in zip(self.lines, separators)) + self.lines[-1]
+            for ending in ("", "\n", "\r\n"):
+                for encoding in ("utf-8", "utf-8-sig"):
+                    self.verify_both((text + ending).encode(encoding), True)
+
+    def test_non_line_endings_and_extra_records_not_normalized(self):
+        # Python splitlines also separates these Unicode/control codepoints;
+        # none is a valid line delimiter for this checksum file.
+        for separator in ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            for position in range(len(self.lines)):
+                endings = ["\n"] * len(self.lines)
+                endings[position] = separator
+                malformed = "".join(line + end for line, end in zip(self.lines, endings))
+                self.verify_both(malformed.encode("utf-8"), False)
+        text = "\n".join(self.lines)
+        for malformed in (text + "\n\n", text + "\r\r\n", "\n" + text,
+                          text.replace("\n", "\n\ufeff", 1), text + "\x00"):
+            self.verify_both(malformed.encode("utf-8"), False)
+
+
 class ArchiveTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

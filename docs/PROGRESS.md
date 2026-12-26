@@ -119,6 +119,25 @@ inert. This is observable metadata consistency, not an atomic filesystem
 snapshot or authentication. No Windows executable, session, display or
 driver code was changed or run locally.
 
+## Exact checksum manifest record framing
+
+Directory and ZIP verification share one strict framing rule: UTF-8
+with optional leading BOM, LF or CRLF between records, and an optional
+final line ending. A bare CR is not silently stripped from a final
+record, and Unicode/control characters that Python's generic
+`splitlines` recognizes do not become checksum delimiters. Empty
+records and extra bytes still fail the original digest/path checks.
+
+**38 portable tests** passed on Python 3.12.16. Two regressions exercise
+192 valid combinations of line endings, BOM and final termination,
+and 59 malformed manifests, both in extracted directories and ZIPs
+containing inert data. The old parser accepted all 54 combinations
+of nine invalid separators at six record positions in both formats
+(108 failures); the corrected parser rejects them while preserving
+every valid combination. The archive and manifest bytes remain
+unchanged. No executable, session, driver or display code was changed
+or run; this is package consistency validation, not authentication.
+
 ## Connection-end evidence and close results
 
 [Public Windows CI](https://github.com/kazah-png/RETSAR/actions/runs/44808528642/job/136538754966) at [`5d5b196`](https://github.com/kazah-png/RETSAR/commit/5d5b19657879eb58cf4c4992988c14a1ef7a9864) passed **2,522 C++/CLI checks, 46 Python tests and 220 inert PowerShell checks**, with no failures or skipped adversarial branches. It produced the `RETSAR-desktop-preview-windows-x64` artifact, including the updated closure guide and checksums. The run performed no live session or viewer operation.
