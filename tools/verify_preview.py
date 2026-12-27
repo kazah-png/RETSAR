@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import zipfile
 import zlib
 
@@ -220,6 +221,68 @@ def _archive_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
     return members
 
 
+_LOCAL_HEADER = struct.Struct("<4s5H3I2H")
+_ZIP64_SENTINEL = 0xFFFFFFFF
+
+
+def _local_zip64_sizes(extra: bytes, name: str) -> tuple[int, int]:
+    """Read the local ZIP64 size pair only when the fixed fields require it."""
+    result = None
+    at = 0
+    while at < len(extra):
+        if len(extra) - at < 4:
+            raise ValueError(f"Malformed local ZIP extra field: {name}")
+        tag, size = struct.unpack_from("<HH", extra, at)
+        at += 4
+        if at + size > len(extra):
+            raise ValueError(f"Malformed local ZIP extra field: {name}")
+        if tag == 1:
+            if result is not None or size != 16:
+                raise ValueError(f"Malformed local ZIP64 size field: {name}")
+            result = struct.unpack_from("<QQ", extra, at)
+        at += size
+    if result is None:
+        raise ValueError(f"Missing local ZIP64 size field: {name}")
+    return result
+
+
+def _check_local_header(source, info: zipfile.ZipInfo) -> None:
+    """Compare the local header's duplicated metadata before payload reads.
+
+    ZIP readers commonly take CRC, length and compression from the central
+    directory. An internally inconsistent preview is not a valid match.
+    Streaming entries may leave zero placeholders when bit 3 is set; local
+    ZIP64 size pairs are also legal even in a small archive.
+    """
+    name = info.filename
+    source.seek(info.header_offset)
+    raw = source.read(_LOCAL_HEADER.size)
+    if len(raw) != _LOCAL_HEADER.size:
+        raise ValueError(f"Truncated local ZIP header: {name}")
+    (signature, _, flags, method, _, _, crc, compressed, length,
+     name_bytes, extra_bytes) = _LOCAL_HEADER.unpack(raw)
+    if signature != b"PK\x03\x04":
+        raise ValueError(f"Invalid local ZIP header: {name}")
+    if flags != info.flag_bits or method != info.compress_type:
+        raise ValueError(f"Local ZIP flags or compression mismatch: {name}")
+    if source.read(name_bytes) != name.encode("ascii"):
+        raise ValueError(f"Local ZIP path mismatch: {name}")
+    extra = source.read(extra_bytes)
+    if len(extra) != extra_bytes:
+        raise ValueError(f"Truncated local ZIP extra field: {name}")
+    if _ZIP64_SENTINEL in (length, compressed):
+        if length != _ZIP64_SENTINEL or compressed != _ZIP64_SENTINEL:
+            raise ValueError(f"Incomplete local ZIP64 size pair: {name}")
+        length, compressed = _local_zip64_sizes(extra, name)
+    streaming = bool(flags & 8)
+    if crc != info.CRC and not (streaming and crc == 0):
+        raise ValueError(f"Local ZIP CRC mismatch: {name}")
+    if any(actual != expected and not (streaming and actual == 0)
+           for actual, expected in ((length, info.file_size), (compressed, info.compress_size))):
+        raise ValueError(f"Archive entry length mismatch: {name} (local ZIP header)")
+
+
+
 def verify_archive(path: Path) -> int:
     """Check a downloaded flat preview ZIP in place, without extracting it."""
     info = _require_type(path, stat.S_ISREG)
@@ -228,6 +291,8 @@ def verify_archive(path: Path) -> int:
     try:
         with _open_checked(path, info, path.name) as source, zipfile.ZipFile(source, "r") as archive:
             members = _archive_members(archive)
+            for name in sorted(members):
+                _check_local_header(source, members[name])
             if "lab/" in members:
                 with archive.open(members["lab/"]) as stream:
                     if stream.read(1):

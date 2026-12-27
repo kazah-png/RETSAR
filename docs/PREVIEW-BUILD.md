@@ -33,7 +33,12 @@ ZIP mode accepts the six payloads and manifest at the archive root (with
 the `lab/` directory entry optional). It accepts stored or deflated
 members, rejects encrypted, duplicate, noncanonical and nonregular
 entries, verifies member lengths and CRCs as well as payload hashes, and
-bounds ZIP size to 128 MiB. Both modes also cap the combined payload and
+bounds ZIP size to 128 MiB. Before reading payloads it also compares
+each local ZIP header with its central-directory entry: path, flags,
+compression, CRC and sizes (including local ZIP64 size pairs).
+Streaming entries may contain zero CRC/size placeholders; known
+nonzero values must agree. This checks duplicated local metadata,
+not every optional ZIP extension or publisher authenticity. Both modes also cap the combined payload and
 manifest size at 128 MiB and the manifest at 8 KiB before reading content.
 Directory verification compares the bytes read with the inventoried lengths;
 a growing stream stops after at most one extra byte. Both modes use a

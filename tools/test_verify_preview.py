@@ -1,4 +1,5 @@
 import hashlib
+import io
 import os
 import stat
 import struct
@@ -500,6 +501,112 @@ class ArchiveTests(unittest.TestCase):
                     self.assertIn("6 files match", result.stdout)
                     self.assertEqual(self.archive.read_bytes(), before)
                     self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def write_local_layout(self, compression, streaming, zip64, directory=True):
+        class NonSeekable(io.BytesIO):
+            def seek(self, *_args):
+                raise io.UnsupportedOperation("streaming fixture")
+
+        target = NonSeekable() if streaming else io.BytesIO()
+        with zipfile.ZipFile(target, "w", compression=compression) as output:
+            for name, payload in self.entries + ([("lab/", b"")] if directory else []):
+                info = zipfile.ZipInfo(name)
+                info.compress_type = compression
+                with output.open(info, "w", force_zip64=zip64) as member:
+                    member.write(payload)
+        data = target.getvalue()
+        self.archive.write_bytes(data)
+        return data
+
+    def test_local_header_metadata_must_match_every_member(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            original = self.write_local_layout(compression, False, False)
+            with zipfile.ZipFile(self.archive) as source:
+                offsets = {info.filename: info.header_offset for info in source.infolist()}
+            for name, at in offsets.items():
+                for offset, fmt, value, message in (
+                        (6, "<H", 1, "flags or compression mismatch"),
+                        (6, "<H", 8, "flags or compression mismatch"),
+                        (6, "<H", 0x800, "flags or compression mismatch"),
+                        (8, "<H", 8 if compression == 0 else 0, "flags or compression mismatch"),
+                        (14, "<I", 0x12345678, "CRC mismatch"),
+                        (18, "<I", 123456, "length mismatch"),
+                        (22, "<I", 123456, "length mismatch")):
+                    with self.subTest(compression=compression, name=name, offset=offset, value=value):
+                        mutated = bytearray(original)
+                        struct.pack_into(fmt, mutated, at + offset, value)
+                        self.archive.write_bytes(mutated)
+                        with self.assertRaisesRegex(ValueError, message):
+                            self.verify()
+                        self.assertEqual(self.archive.read_bytes(), mutated)
+            self.archive.write_bytes(original)
+            self.assertEqual(self.verify(), 6)
+
+    def test_streaming_and_forced_zip64_local_size_layouts(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for streaming in (False, True):
+                for zip64 in (False, True):
+                    for directory in (False, True):
+                        with self.subTest(compression=compression, streaming=streaming,
+                                          zip64=zip64, directory=directory):
+                            data = self.write_local_layout(compression, streaming, zip64, directory)
+                            self.assertEqual(self.verify(), 6)
+                            self.assertEqual(self.archive.read_bytes(), data)
+                            self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_streaming_nonzero_local_metadata_cannot_contradict_directory(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            data = self.write_local_layout(compression, True, False)
+            with zipfile.ZipFile(self.archive) as source:
+                infos = source.infolist()
+            for info in infos:
+                at = info.header_offset
+                # Known values are also accepted, so streaming writers need
+                # not use placeholders if they know the entire record.
+                filled = bytearray(data)
+                struct.pack_into("<III", filled, at+14, info.CRC,
+                                 info.compress_size, info.file_size)
+                self.archive.write_bytes(filled)
+                self.assertEqual(self.verify(), 6)
+                for pos, value, message in ((14, info.CRC ^ 1, "CRC mismatch"),
+                                            (18, info.compress_size+1, "length mismatch"),
+                                            (22, info.file_size+1, "length mismatch")):
+                    with self.subTest(compression=compression, member=info.filename, field=pos):
+                        bad = bytearray(data)
+                        struct.pack_into("<I", bad, at+pos, value)
+                        self.archive.write_bytes(bad)
+                        with self.assertRaisesRegex(ValueError, message):
+                            self.verify()
+                        self.assertEqual(self.archive.read_bytes(), bad)
+
+    def test_zip64_local_size_pair_validation(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for streaming in (False, True):
+                data = self.write_local_layout(compression, streaming, True)
+                with zipfile.ZipFile(self.archive) as source:
+                    infos = source.infolist()
+                for info in infos:
+                    at = info.header_offset
+                    name_bytes, extra_bytes = struct.unpack_from("<HH", data, at+26)
+                    extra = at + 30 + name_bytes
+                    self.assertEqual(extra_bytes, 20)
+                    for fmt, pos, value, message in (
+                            ("<I", at+18, 0, "Incomplete local ZIP64"),
+                            ("<H", extra, 2, "Missing local ZIP64"),
+                            ("<H", extra+2, 15, "Malformed local ZIP64"),
+                            ("<H", extra+2, 17, "Malformed local ZIP extra"),
+                            ("<Q", extra+4, info.file_size+1, "length mismatch"),
+                            ("<Q", extra+12, info.compress_size+1, "length mismatch")):
+                        with self.subTest(compression=compression, streaming=streaming,
+                                          member=info.filename, field=pos-at):
+                            bad = bytearray(data)
+                            struct.pack_into(fmt, bad, pos, value)
+                            self.archive.write_bytes(bad)
+                            with self.assertRaisesRegex(ValueError, message):
+                                self.verify()
+                            self.assertEqual(self.archive.read_bytes(), bad)
+                self.archive.write_bytes(data)
+                self.assertEqual(self.verify(), 6)
 
     def test_missing_extra_duplicate_and_directory_payload(self):
         variants = [self.entries[1:], self.entries + [("extra", b"x")],
