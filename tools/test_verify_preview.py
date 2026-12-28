@@ -608,6 +608,152 @@ class ArchiveTests(unittest.TestCase):
                 self.archive.write_bytes(data)
                 self.assertEqual(self.verify(), 6)
 
+    @staticmethod
+    def descriptor(data, name, zip64):
+        """Locate the descriptor in our small, independently written fixture."""
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            info = archive.getinfo(name)
+            n, extra = struct.unpack_from("<HH", data, info.header_offset + 26)
+            start = info.header_offset + 30 + n + extra + info.compress_size
+        record = struct.pack("<IIQQ" if zip64 else "<4I", 0x08074B50,
+                             info.CRC, info.compress_size, info.file_size)
+        if data[start:start + len(record)] != record:
+            raise AssertionError("fixture descriptor layout")
+        return start, record
+
+    @staticmethod
+    def replace_descriptor(data, name, zip64, replacement):
+        """Rewrite only descriptor framing and fixture offsets, not payloads."""
+        at, record = ArchiveTests.descriptor(data, name, zip64)
+        end = at + len(record)
+        delta = len(replacement) - len(record)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            central = archive.start_dir
+            count = len(archive.infolist())
+        changed = bytearray(data[:at] + replacement + data[end:])
+        central += delta
+        pos = central
+        for _ in range(count):
+            if changed[pos:pos+4] != b"PK\x01\x02":
+                raise AssertionError("fixture central header")
+            offset, = struct.unpack_from("<I", changed, pos+42)
+            if offset >= end:
+                struct.pack_into("<I", changed, pos+42, offset+delta)
+            n, extra, comment = struct.unpack_from("<HHH", changed, pos+28)
+            pos += 46+n+extra+comment
+        if changed[pos:pos+4] != b"PK\x05\x06":
+            raise AssertionError("fixture end record")
+        struct.pack_into("<I", changed, pos+16, central)
+        return bytes(changed)
+
+    def test_streaming_descriptors_with_optional_signature_and_both_widths(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for zip64 in (False, True):
+                for directory in (False, True):
+                    original = self.write_local_layout(compression, True, zip64, directory)
+                    with zipfile.ZipFile(self.archive) as source:
+                        names = source.namelist()
+                    # Every member can omit its descriptor signature, with
+                    # the subsequent local and central offsets adjusted.
+                    data = original
+                    for name in names:
+                        _, record = self.descriptor(data, name, zip64)
+                        data = self.replace_descriptor(data, name, zip64, record[4:])
+                        self.archive.write_bytes(data)
+                        self.assertEqual(self.verify(), 6)
+                        self.assertEqual(self.archive.read_bytes(), data)
+                    self.assertEqual(list(self.root.iterdir()), [self.archive])
+
+    def test_streaming_descriptor_fields_must_match_every_member(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for zip64 in (False, True):
+                original = self.write_local_layout(compression, True, zip64)
+                with zipfile.ZipFile(self.archive) as source:
+                    names = source.namelist()
+                for name in names:
+                    _, record = self.descriptor(original, name, zip64)
+                    size_fmt = "<Q" if zip64 else "<I"
+                    for off, fmt in ((4,"<I"), (8,size_fmt), (16 if zip64 else 12,size_fmt)):
+                        for signed in (False,True):
+                            with self.subTest(compression=compression, zip64=zip64, name=name,
+                                              offset=off, signed=signed):
+                                changed = bytearray(record)
+                                value, = struct.unpack_from(fmt, changed, off)
+                                struct.pack_into(fmt, changed, off, value^1)
+                                data = self.replace_descriptor(original, name, zip64,
+                                                               bytes(changed[0 if signed else 4:]))
+                                self.archive.write_bytes(data)
+                                with zipfile.ZipFile(self.archive) as source:
+                                    self.assertIsNone(source.testzip())
+                                with self.assertRaisesRegex(ValueError, "data descriptor"):
+                                    self.verify()
+                                self.assertEqual(self.archive.read_bytes(), data)
+
+    def test_streaming_descriptor_cannot_end_in_next_header_or_central_directory(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for zip64 in (False, True):
+                original = self.write_local_layout(compression, True, zip64)
+                with zipfile.ZipFile(self.archive) as source:
+                    names = source.namelist()
+                for name in names:
+                    _, record = self.descriptor(original, name, zip64)
+                    for replacement in (b"", record[:-1], record[4:-1]):
+                        with self.subTest(compression=compression, zip64=zip64, name=name,
+                                          length=len(replacement)):
+                            data = self.replace_descriptor(original, name, zip64, replacement)
+                            self.archive.write_bytes(data)
+                            # stdlib checks payload CRCs but ignores these bytes.
+                            with zipfile.ZipFile(self.archive) as source:
+                                self.assertIsNone(source.testzip())
+                            with self.assertRaisesRegex(ValueError, "data descriptor"):
+                                self.verify()
+                            self.assertEqual(self.archive.read_bytes(), data)
+
+    def test_descriptor_crc_can_equal_the_optional_signature(self):
+        from verify_preview import _check_data_descriptor
+
+        info = zipfile.ZipInfo("LICENSE")
+        info.CRC = 0x08074B50
+        info.compress_size = 27
+        info.file_size = 43
+        for zip64 in (False, True):
+            raw = struct.pack("<IQQ" if zip64 else "<III",
+                              info.CRC, info.compress_size, info.file_size)
+            for record in (raw, b"PK\x07\x08" + raw):
+                # The CRC is itself the optional signature's value. Both
+                # forms must work, without consuming the next record.
+                data = b"prefix" + record + b"following"
+                stream = io.BytesIO(data)
+                _check_data_descriptor(stream, info, zip64=zip64, start=6,
+                                       limit=6+len(record))
+                self.assertEqual(stream.tell(), 6+len(record))
+                # Even if the bytes beyond the boundary happen to
+                # complete a descriptor, they cannot be borrowed.
+                with self.assertRaisesRegex(ValueError, "data descriptor"):
+                    _check_data_descriptor(io.BytesIO(data), info, zip64=zip64,
+                                           start=6, limit=6+len(record)-1)
+
+    def test_streaming_descriptors_follow_local_order_not_central_order(self):
+        for zip64 in (False,True):
+            data = self.write_local_layout(zipfile.ZIP_DEFLATED, True, zip64)
+            with zipfile.ZipFile(self.archive) as source:
+                central = source.start_dir
+                count = len(source.infolist())
+                names = source.namelist()
+            pos = central
+            records = []
+            for _ in range(count):
+                n, extra, comment = struct.unpack_from("<HHH", data, pos+28)
+                end = pos+46+n+extra+comment
+                records.append(data[pos:end])
+                pos = end
+            reordered = data[:central] + b"".join(reversed(records)) + data[pos:]
+            self.archive.write_bytes(reordered)
+            with zipfile.ZipFile(self.archive) as source:
+                self.assertEqual(source.namelist(), list(reversed(names)))
+            self.assertEqual(self.verify(), 6)
+            self.assertEqual(self.archive.read_bytes(), reordered)
+
     def test_missing_extra_duplicate_and_directory_payload(self):
         variants = [self.entries[1:], self.entries + [("extra", b"x")],
                     self.entries + [self.entries[0]],

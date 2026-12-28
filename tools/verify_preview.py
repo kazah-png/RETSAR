@@ -246,7 +246,24 @@ def _local_zip64_sizes(extra: bytes, name: str) -> tuple[int, int]:
     return result
 
 
-def _check_local_header(source, info: zipfile.ZipInfo) -> None:
+def _check_data_descriptor(source, info: zipfile.ZipInfo, *, zip64: bool,
+                           start: int, limit: int) -> None:
+    """Check the duplicated streaming record without reading the next member."""
+    # APPNOTE 4.3.9: little-endian CRC and two sizes, with an optional
+    # signature. Compare both complete forms: a real CRC can itself
+    # equal the signature, so the first four bytes alone are ambiguous.
+    record = struct.pack("<IQQ" if zip64 else "<III",
+                         info.CRC, info.compress_size, info.file_size)
+    signed = b"PK\x07\x08" + record
+    if not 0 <= start <= limit:
+        raise ValueError(f"ZIP data descriptor exceeds member boundary: {info.filename}")
+    source.seek(start)
+    data = source.read(min(len(signed), limit - start))
+    if not (data.startswith(record) or data.startswith(signed)):
+        raise ValueError(f"Missing or mismatched ZIP data descriptor: {info.filename}")
+
+
+def _check_local_header(source, info: zipfile.ZipInfo, limit: int) -> None:
     """Compare the local header's duplicated metadata before payload reads.
 
     ZIP readers commonly take CRC, length and compression from the central
@@ -255,6 +272,8 @@ def _check_local_header(source, info: zipfile.ZipInfo) -> None:
     ZIP64 size pairs are also legal even in a small archive.
     """
     name = info.filename
+    if not 0 <= info.header_offset <= limit - _LOCAL_HEADER.size:
+        raise ValueError(f"Local ZIP header exceeds member boundary: {name}")
     source.seek(info.header_offset)
     raw = source.read(_LOCAL_HEADER.size)
     if len(raw) != _LOCAL_HEADER.size:
@@ -265,12 +284,15 @@ def _check_local_header(source, info: zipfile.ZipInfo) -> None:
         raise ValueError(f"Invalid local ZIP header: {name}")
     if flags != info.flag_bits or method != info.compress_type:
         raise ValueError(f"Local ZIP flags or compression mismatch: {name}")
+    if source.tell() + name_bytes + extra_bytes > limit:
+        raise ValueError(f"Local ZIP header exceeds member boundary: {name}")
     if source.read(name_bytes) != name.encode("ascii"):
         raise ValueError(f"Local ZIP path mismatch: {name}")
     extra = source.read(extra_bytes)
     if len(extra) != extra_bytes:
         raise ValueError(f"Truncated local ZIP extra field: {name}")
-    if _ZIP64_SENTINEL in (length, compressed):
+    zip64 = _ZIP64_SENTINEL in (length, compressed)
+    if zip64:
         if length != _ZIP64_SENTINEL or compressed != _ZIP64_SENTINEL:
             raise ValueError(f"Incomplete local ZIP64 size pair: {name}")
         length, compressed = _local_zip64_sizes(extra, name)
@@ -280,7 +302,12 @@ def _check_local_header(source, info: zipfile.ZipInfo) -> None:
     if any(actual != expected and not (streaming and actual == 0)
            for actual, expected in ((length, info.file_size), (compressed, info.compress_size))):
         raise ValueError(f"Archive entry length mismatch: {name} (local ZIP header)")
-
+    payload_end = source.tell() + info.compress_size
+    if payload_end > limit:
+        raise ValueError(f"ZIP payload exceeds member boundary: {name}")
+    if streaming:
+        _check_data_descriptor(source, info, zip64=zip64, start=payload_end,
+                               limit=limit)
 
 
 def verify_archive(path: Path) -> int:
@@ -291,8 +318,13 @@ def verify_archive(path: Path) -> int:
     try:
         with _open_checked(path, info, path.name) as source, zipfile.ZipFile(source, "r") as archive:
             members = _archive_members(archive)
-            for name in sorted(members):
-                _check_local_header(source, members[name])
+            # Central-directory order is not necessarily local file order.
+            # Bound each record by the next local header, or by the start
+            # of the central directory for the final member.
+            local_order = sorted(members.values(), key=lambda entry: entry.header_offset)
+            limits = [entry.header_offset for entry in local_order[1:]] + [archive.start_dir]
+            for member, limit in zip(local_order, limits):
+                _check_local_header(source, member, limit)
             if "lab/" in members:
                 with archive.open(members["lab/"]) as stream:
                     if stream.read(1):

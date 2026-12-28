@@ -37,8 +37,18 @@ bounds ZIP size to 128 MiB. Before reading payloads it also compares
 each local ZIP header with its central-directory entry: path, flags,
 compression, CRC and sizes (including local ZIP64 size pairs).
 Streaming entries may contain zero CRC/size placeholders; known
-nonzero values must agree. This checks duplicated local metadata,
-not every optional ZIP extension or publisher authenticity. Both modes also cap the combined payload and
+nonzero values must agree. When the streaming bit is set, the descriptor
+immediately after the compressed member must repeat the central CRC
+and sizes. Both the ordinary and local-ZIP64 size widths, with or without
+the optional signature, are checked against the
+[ZIP format specification, section 4.3.9](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT).
+The CRC may itself equal the signature, so both complete forms are
+considered. Header, compressed payload and descriptor reads stay within
+the next local header or central-directory boundary (local order need
+not match central order). A missing or truncated descriptor cannot
+borrow bytes from the next record. This checks duplicated local metadata,
+not every optional ZIP extension or publisher authenticity.
+Both modes also cap the combined payload and
 manifest size at 128 MiB and the manifest at 8 KiB before reading content.
 Directory verification compares the bytes read with the inventoried lengths;
 a growing stream stops after at most one extra byte. Both modes use a
