@@ -36,6 +36,15 @@ entries, verifies member lengths and CRCs as well as payload hashes, and
 bounds ZIP size to 128 MiB. Before reading payloads it also compares
 each local ZIP header with its central-directory entry: path, flags,
 compression, CRC and sizes (including local ZIP64 size pairs).
+Both local and central extra fields must have complete two-byte ID,
+two-byte size and declared-data framing, even when no ZIP64 sentinel
+is needed. Unknown extension payloads remain opaque, including
+repeatable tags and zero-length data. A ZIP64 block cannot appear
+twice in one extra field; a local ZIP64 size pair must accompany both
+fixed size sentinels, not contradict or redundantly shadow ordinary
+sizes. These structural checks follow
+[APPNOTE sections 4.5.1 and 4.5.3](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)
+and do not interpret unrelated extra-field data.
 Streaming entries may contain zero CRC/size placeholders; known
 nonzero values must agree. When the streaming bit is set, the descriptor
 immediately after the compressed member must repeat the central CRC

@@ -608,6 +608,130 @@ class ArchiveTests(unittest.TestCase):
                 self.archive.write_bytes(data)
                 self.assertEqual(self.verify(), 6)
 
+    def write_extra_layout(self, extra, compression, streaming, zip64=False):
+        class NonSeekable(io.BytesIO):
+            def seek(self, *_args):
+                raise io.UnsupportedOperation("streaming fixture")
+        target = NonSeekable() if streaming else io.BytesIO()
+        with zipfile.ZipFile(target, "w", compression=compression) as output:
+            for name, payload in self.entries + [("lab/", b"")]:
+                info = zipfile.ZipInfo(name)
+                info.compress_type = compression
+                info.extra = extra
+                with output.open(info, "w", force_zip64=zip64) as member:
+                    member.write(payload)
+        data = target.getvalue()
+        self.archive.write_bytes(data)
+        return data
+
+    @staticmethod
+    def extra_offsets(data):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            positions = {}
+            central = archive.start_dir
+            for info in archive.infolist():
+                local = info.header_offset
+                n, e = struct.unpack_from("<HH", data, local + 26)
+                cn, ce, comment = struct.unpack_from("<HHH", data, central + 28)
+                positions[info.filename] = (local + 30 + n, e, central + 46 + cn, ce)
+                central += 46 + cn + ce + comment
+            return positions
+
+    def test_unknown_extra_tags_are_opaque_and_repeatable(self):
+        # Unknown fields need not be interpreted by the preview checker;
+        # repeatable tags and zero-length data remain valid.
+        extra = (struct.pack("<HH", 0xfade, 0) +
+                 struct.pack("<HH", 0xfade, 3) + bytes((0,255,122)) +
+                 struct.pack("<HH", 0xbeef, 5) + b"PK\x03\x04!")
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for streaming in (False, True):
+                for zip64 in (False,True):
+                    data=self.write_extra_layout(extra,compression,streaming,zip64)
+                    self.assertEqual(self.verify(),6)
+                    self.assertEqual(self.archive.read_bytes(),data)
+
+    def test_local_extra_framing_even_without_zip64(self):
+        extra=struct.pack("<HH",0xfade,16)+bytes(16)
+        for compression in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+            for streaming in (False,True):
+                data=self.write_extra_layout(extra,compression,streaming)
+                for name,(at,length,_,_) in self.extra_offsets(data).items():
+                    self.assertEqual(length,20)
+                    # These modifications retain payload offsets and CRCs.
+                    for size in (13,14,15,17,65535):
+                        mutated=bytearray(data)
+                        struct.pack_into("<H",mutated,at+2,size)
+                        with self.subTest(name=name,size=size,streaming=streaming):
+                            with zipfile.ZipFile(io.BytesIO(mutated)) as reference:
+                                self.assertIsNone(reference.testzip())
+                            self.archive.write_bytes(mutated)
+                            with self.assertRaisesRegex(ValueError,"Malformed local ZIP extra"):
+                                self.verify()
+                            self.assertEqual(self.archive.read_bytes(),mutated)
+
+    def test_central_extra_short_suffix_even_when_payload_is_valid(self):
+        extra=struct.pack("<HH",0xfade,16)+bytes(16)
+        for compression in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+            for streaming in (False,True):
+                data=self.write_extra_layout(extra,compression,streaming)
+                for name,(_,_,at,length) in self.extra_offsets(data).items():
+                    self.assertEqual(length,20)
+                    for size in (13,14,15):
+                        mutated=bytearray(data)
+                        struct.pack_into("<H",mutated,at+2,size)
+                        with self.subTest(name=name,size=size,streaming=streaming):
+                            with zipfile.ZipFile(io.BytesIO(mutated)) as reference:
+                                self.assertIsNone(reference.testzip())
+                            self.archive.write_bytes(mutated)
+                            with self.assertRaisesRegex(ValueError,"Malformed central ZIP extra"):
+                                self.verify()
+                            self.assertEqual(self.archive.read_bytes(),mutated)
+
+    def test_local_zip64_pair_cannot_appear_without_sentinels(self):
+        extra=struct.pack("<HH",0xfade,16)+bytes(16)
+        for compression in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+            for streaming in (False,True):
+                data=self.write_extra_layout(extra,compression,streaming)
+                for name,(at,length,_,_) in self.extra_offsets(data).items():
+                    self.assertEqual(length,20)
+                    mutated=bytearray(data)
+                    with zipfile.ZipFile(io.BytesIO(data)) as reference:
+                        info=reference.getinfo(name)
+                    struct.pack_into("<HHQQ",mutated,at,1,16,info.file_size,info.compress_size)
+                    with zipfile.ZipFile(io.BytesIO(mutated)) as reference:
+                        self.assertIsNone(reference.testzip())
+                    self.archive.write_bytes(mutated)
+                    with self.assertRaisesRegex(ValueError,"Unexpected local ZIP64"):
+                        self.verify()
+
+    def test_duplicate_zip64_extra_fields_are_not_ambiguous(self):
+        # The central directory can contain a duplicated empty ZIP64
+        # tag that a permissive reader ignores when no sentinel is set.
+        extra=struct.pack("<HH",0xfade,0)*2
+        data=self.write_extra_layout(extra,zipfile.ZIP_STORED,False)
+        for name,(_,_,at,length) in self.extra_offsets(data).items():
+            self.assertEqual(length,8)
+            bad=bytearray(data)
+            struct.pack_into("<HHHH",bad,at,1,0,1,0)
+            with zipfile.ZipFile(io.BytesIO(bad)) as reference:
+                self.assertIsNone(reference.testzip())
+            self.archive.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError,"Malformed central ZIP64"):
+                self.verify()
+        extra=struct.pack("<HH",0xfade,16)+bytes(16)
+        data=self.write_extra_layout(extra,zipfile.ZIP_DEFLATED,True,True)
+        for name,(at,length,_,_) in self.extra_offsets(data).items():
+            self.assertEqual(length,40)
+            bad=bytearray(data)
+            # Original extra is followed by the actual local ZIP64 pair.
+            # Copy the latter over the former, preserving exact sizes.
+            bad[at:at+20]=bad[at+20:at+40]
+            with zipfile.ZipFile(io.BytesIO(bad)) as reference:
+                self.assertIsNone(reference.testzip())
+            self.archive.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError,"Malformed local ZIP64"):
+                self.verify()
+
     @staticmethod
     def descriptor(data, name, zip64):
         """Locate the descriptor in our small, independently written fixture."""

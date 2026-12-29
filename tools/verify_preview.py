@@ -204,6 +204,7 @@ def _archive_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
                 or (not directory and dos & stat.FILE_ATTRIBUTE_DIRECTORY)
                 or info.is_dir() != directory):
             raise ValueError(f"Unexpected archive file type: {name}")
+        _zip64_extra(info.extra, name, local=False)
         if info.flag_bits & 0x41:
             raise ValueError(f"Encrypted archive entry: {name}")
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -225,24 +226,23 @@ _LOCAL_HEADER = struct.Struct("<4s5H3I2H")
 _ZIP64_SENTINEL = 0xFFFFFFFF
 
 
-def _local_zip64_sizes(extra: bytes, name: str) -> tuple[int, int]:
-    """Read the local ZIP64 size pair only when the fixed fields require it."""
+def _zip64_extra(extra: bytes, name: str, *, local: bool) -> bytes | None:
+    """Check all extra-field framing, retaining only an unambiguous ZIP64 block."""
     result = None
     at = 0
+    location = "local" if local else "central"
     while at < len(extra):
         if len(extra) - at < 4:
-            raise ValueError(f"Malformed local ZIP extra field: {name}")
+            raise ValueError(f"Malformed {location} ZIP extra field: {name}")
         tag, size = struct.unpack_from("<HH", extra, at)
         at += 4
         if at + size > len(extra):
-            raise ValueError(f"Malformed local ZIP extra field: {name}")
+            raise ValueError(f"Malformed {location} ZIP extra field: {name}")
         if tag == 1:
-            if result is not None or size != 16:
-                raise ValueError(f"Malformed local ZIP64 size field: {name}")
-            result = struct.unpack_from("<QQ", extra, at)
+            if result is not None or (local and size != 16):
+                raise ValueError(f"Malformed {location} ZIP64 size field: {name}")
+            result = extra[at:at + size]
         at += size
-    if result is None:
-        raise ValueError(f"Missing local ZIP64 size field: {name}")
     return result
 
 
@@ -292,10 +292,16 @@ def _check_local_header(source, info: zipfile.ZipInfo, limit: int) -> None:
     if len(extra) != extra_bytes:
         raise ValueError(f"Truncated local ZIP extra field: {name}")
     zip64 = _ZIP64_SENTINEL in (length, compressed)
+    extended = _zip64_extra(extra, name, local=True)
     if zip64:
         if length != _ZIP64_SENTINEL or compressed != _ZIP64_SENTINEL:
             raise ValueError(f"Incomplete local ZIP64 size pair: {name}")
-        length, compressed = _local_zip64_sizes(extra, name)
+        if extended is None:
+            raise ValueError(f"Missing local ZIP64 size field: {name}")
+        length, compressed = struct.unpack("<QQ", extended)
+    elif extended is not None:
+        # APPNOTE 4.5.3: the local size pair belongs to sentinel fields.
+        raise ValueError(f"Unexpected local ZIP64 size field: {name}")
     streaming = bool(flags & 8)
     if crc != info.CRC and not (streaming and crc == 0):
         raise ValueError(f"Local ZIP CRC mismatch: {name}")
