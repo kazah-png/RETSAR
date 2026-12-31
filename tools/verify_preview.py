@@ -259,7 +259,7 @@ def _check_data_descriptor(source, info: zipfile.ZipInfo, *, zip64: bool,
         raise ValueError(f"ZIP data descriptor exceeds member boundary: {info.filename}")
     source.seek(start)
     data = source.read(min(len(signed), limit - start))
-    if not (data.startswith(record) or data.startswith(signed)):
+    if len(data) != limit - start or data not in (record, signed):
         raise ValueError(f"Missing or mismatched ZIP data descriptor: {info.filename}")
 
 
@@ -314,6 +314,8 @@ def _check_local_header(source, info: zipfile.ZipInfo, limit: int) -> None:
     if streaming:
         _check_data_descriptor(source, info, zip64=zip64, start=payload_end,
                                limit=limit)
+    elif payload_end != limit:
+        raise ValueError(f"Unexpected bytes after ZIP payload: {name}")
 
 
 def verify_archive(path: Path) -> int:
@@ -328,6 +330,8 @@ def verify_archive(path: Path) -> int:
             # Bound each record by the next local header, or by the start
             # of the central directory for the final member.
             local_order = sorted(members.values(), key=lambda entry: entry.header_offset)
+            if local_order[0].header_offset != 0:
+                raise ValueError("Unexpected bytes before first ZIP member")
             limits = [entry.header_offset for entry in local_order[1:]] + [archive.start_dir]
             for member, limit in zip(local_order, limits):
                 _check_local_header(source, member, limit)

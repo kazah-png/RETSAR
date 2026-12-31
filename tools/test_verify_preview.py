@@ -749,8 +749,12 @@ class ArchiveTests(unittest.TestCase):
     def replace_descriptor(data, name, zip64, replacement):
         """Rewrite only descriptor framing and fixture offsets, not payloads."""
         at, record = ArchiveTests.descriptor(data, name, zip64)
-        end = at + len(record)
-        delta = len(replacement) - len(record)
+        return ArchiveTests.replace_local_range(data, at, at + len(record), replacement)
+
+    @staticmethod
+    def replace_local_range(data, at, end, replacement):
+        """Adjust the fixture directory when local framing changes length."""
+        delta = len(replacement) - (end - at)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             central = archive.start_dir
             count = len(archive.infolist())
@@ -832,6 +836,51 @@ class ArchiveTests(unittest.TestCase):
                             with self.assertRaisesRegex(ValueError, "data descriptor"):
                                 self.verify()
                             self.assertEqual(self.archive.read_bytes(), data)
+
+    def test_flat_zip_cannot_have_a_prefix(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for streaming in (False, True):
+                data = self.write_local_layout(compression, streaming, False)
+                self.archive.write_bytes(b"preview metadata" + data)
+                with self.assertRaisesRegex(ValueError, "before first ZIP member"):
+                    self.verify()
+
+    def test_non_streaming_members_must_end_at_the_next_record(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for zip64 in (False, True):
+                data = self.write_local_layout(compression, False, zip64)
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    boundaries = [info.header_offset for info in archive.infolist()[1:]]
+                    boundaries.append(archive.start_dir)
+                for boundary in boundaries:
+                    with self.subTest(compression=compression, zip64=zip64, boundary=boundary):
+                        bad = self.replace_local_range(data, boundary, boundary, b"\0" * 7)
+                        self.archive.write_bytes(bad)
+                        with self.assertRaisesRegex(ValueError, "bytes after ZIP payload"):
+                            self.verify()
+                        self.assertEqual(self.archive.read_bytes(), bad)
+                self.archive.write_bytes(data)
+                self.assertEqual(self.verify(), 6)
+
+    def test_streaming_descriptors_must_fill_their_record(self):
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for zip64 in (False, True):
+                data = self.write_local_layout(compression, True, zip64)
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    names = archive.namelist()
+                for name in names:
+                    _, record = self.descriptor(data, name, zip64)
+                    for descriptor in (record, record[4:]):
+                        for suffix in (b"\0", b"\0" * 25):
+                            with self.subTest(compression=compression, zip64=zip64, name=name,
+                                              signed=descriptor == record, suffix=len(suffix)):
+                                bad = self.replace_descriptor(data, name, zip64, descriptor + suffix)
+                                self.archive.write_bytes(bad)
+                                with self.assertRaisesRegex(ValueError, "data descriptor"):
+                                    self.verify()
+                                self.assertEqual(self.archive.read_bytes(), bad)
+                self.archive.write_bytes(data)
+                self.assertEqual(self.verify(), 6)
 
     def test_descriptor_crc_can_equal_the_optional_signature(self):
         from verify_preview import _check_data_descriptor

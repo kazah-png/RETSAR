@@ -55,8 +55,14 @@ The CRC may itself equal the signature, so both complete forms are
 considered. Header, compressed payload and descriptor reads stay within
 the next local header or central-directory boundary (local order need
 not match central order). A missing or truncated descriptor cannot
-borrow bytes from the next record. This checks duplicated local metadata,
-not every optional ZIP extension or publisher authenticity.
+borrow bytes from the next record. The flat preview must begin with the
+first local header at byte zero, and each local record must end exactly
+at the next header or central directory. There is no allowance for an
+executable prefix, alignment padding outside declared fields, or gaps
+after a payload or streaming descriptor. ZIPs with those optional layouts
+are outside this package format; well-framed in-header extra fields
+remain supported. This checks local record framing and duplicated
+metadata, not every optional ZIP extension or publisher authenticity.
 Both modes also cap the combined payload and
 manifest size at 128 MiB and the manifest at 8 KiB before reading content.
 Directory verification compares the bytes read with the inventoried lengths;
