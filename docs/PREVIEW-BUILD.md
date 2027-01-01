@@ -22,6 +22,17 @@ executables:
 python -B tools/verify_preview.py C:\path\to\extracted-preview
 ```
 
+For scripts and build-report tooling, add `--json` to either command.
+The verifier emits a single schema-version-1 JSON object only after the
+complete verification succeeds. It includes `format` (`directory` or
+`zip`), `file_count`, `payload_bytes` (excluding the manifest),
+`manifest_bytes`, `archive_bytes` (null in directory mode), and a
+name-sorted `files` array of the six canonical relative names, byte
+lengths and verified lowercase SHA-256 digests. It excludes the input
+path, timestamps and file contents. Verification failures still exit 1;
+in JSON mode diagnostics go to stderr and stdout is empty.
+The default human-readable output and exit statuses are unchanged.
+
 Run it from a trusted source checkout matching the build revision. It expects
 the six documented payloads and checksum manifest, rejects missing, extra,
 duplicate or malformed entries, and compares each payload's SHA-256 digest.

@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import stat
 import struct
@@ -438,6 +439,85 @@ class ManifestFramingTests(unittest.TestCase):
                         verify(path)
         self.assertEqual(self.manifest.read_bytes(), data)
         self.assertEqual(self.archive.read_bytes(), before)
+
+    def json_cli(self, path, archive=False):
+        args = ["--zip"] if archive else []
+        return subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(
+            "verify_preview.py")), *args, "--json", str(path)],
+            text=True, capture_output=True)
+
+    def test_verified_json_inventory_matches_both_formats(self):
+        manifest = ("\r\n".join(line[:64].upper() + line[64:]
+                                for line in reversed(self.lines)) + "\r\n").encode("utf-8-sig")
+        self.write(manifest)
+        from verify_preview import inspect_archive, inspect_preview
+        expected = {
+            "schema_version": 1,
+            "format": "directory",
+            "file_count": 6,
+            "payload_bytes": sum(map(len, PAYLOADS.values())),
+            "manifest_bytes": len(manifest),
+            "archive_bytes": None,
+            "files": [{"name": name, "bytes": len(data),
+                       "sha256": hashlib.sha256(data).hexdigest()}
+                      for name, data in sorted(PAYLOADS.items())],
+        }
+        directory = self.json_cli(self.root)
+        self.assertEqual((directory.returncode, directory.stderr), (0, ""))
+        self.assertEqual(json.loads(directory.stdout), expected)
+        self.assertEqual(inspect_preview(self.root), expected)
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for lab in (False, True):
+                with self.subTest(compression=compression, lab=lab):
+                    with zipfile.ZipFile(self.archive, "w", compression=compression) as output:
+                        if lab:
+                            output.writestr("lab/", b"")
+                        output.writestr("SHA256SUMS.txt", manifest)
+                        for name, data in reversed(list(PAYLOADS.items())):
+                            output.writestr(name, data)
+                    before = self.archive.read_bytes()
+                    result = self.json_cli(self.archive, True)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    zipped = dict(expected, format="zip", archive_bytes=len(before))
+                    self.assertEqual(json.loads(result.stdout), zipped)
+                    self.assertEqual(inspect_archive(self.archive), zipped)
+                    self.assertEqual(self.archive.read_bytes(), before)
+        self.assertEqual(self.manifest.read_bytes(), manifest)
+
+    def test_json_failure_has_no_partial_inventory(self):
+        manifest = ("\n".join(self.lines) + "\n").encode()
+        # The last sorted payload fails, after the others were verified.
+        name = sorted(PAYLOADS)[-1]
+        self.write(manifest)
+        original = PAYLOADS[name]
+        damaged = bytes([original[0] ^ 1]) + original[1:]
+        (self.root / name).write_bytes(damaged)
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for path, data in PAYLOADS.items():
+                archive.writestr(path, damaged if path == name else data)
+            archive.writestr("SHA256SUMS.txt", manifest)
+        for path, is_zip in ((self.root, False), (self.archive, True)):
+            result = self.json_cli(path, is_zip)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("Checksum mismatch: " + name, result.stderr)
+
+    def test_late_directory_change_never_emits_json(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        from verify_preview import main, _check_digest
+        self.write(("\n".join(self.lines) + "\n").encode())
+
+        def change_after_last_hash(stream, name, digest, length):
+            _check_digest(stream, name, digest, length)
+            if name == sorted(PAYLOADS)[-1]:
+                (self.root / sorted(PAYLOADS)[0]).write_bytes(b"changed after hash")
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("verify_preview._check_digest", side_effect=change_after_last_hash):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = main(["--json", str(self.root)])
+        self.assertEqual((status, stdout.getvalue()), (1, ""))
+        self.assertIn("Payload length mismatch", stderr.getvalue())
 
     def test_all_lf_crlf_boundaries_bom_and_optional_final_terminator(self):
         from itertools import product

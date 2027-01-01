@@ -7,11 +7,13 @@ launches the included executables or calls any Windows session APIs.
 import argparse
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import stat
 import struct
+import sys
 import zipfile
 import zlib
 
@@ -157,8 +159,26 @@ def _check_digest(stream, name: str, expected: str,
         raise ValueError(f"Checksum mismatch: {name}")
 
 
-def verify_preview(root: Path) -> int:
-    """Check all six expected payload files; return their count on success."""
+def _report(kind: str, entries: dict[str, str], sizes: dict[str, int],
+            archive_bytes: int | None = None) -> dict:
+    # Only called after every payload and the final input observation pass.
+    # The hashes are from the manifest, already compared with payload bytes.
+    return {
+        "schema_version": 1,
+        "format": kind,
+        "file_count": len(entries),
+        "payload_bytes": sum(sizes[name] for name in entries),
+        "manifest_bytes": sizes[MANIFEST],
+        "archive_bytes": archive_bytes,
+        "files": [
+            {"name": name, "bytes": sizes[name], "sha256": entries[name]}
+            for name in sorted(entries)
+        ],
+    }
+
+
+def inspect_preview(root: Path) -> dict:
+    """Verify the complete directory and return a portable inventory."""
     inventory, directories = _inventory(root)
     manifest_info = inventory[MANIFEST]
     with _open_checked(root / MANIFEST, manifest_info, MANIFEST) as stream:
@@ -181,7 +201,13 @@ def verify_preview(root: Path) -> int:
         _check_snapshot(final_directories[name], original, name, directory=True)
         _check_snapshot(_require_type(root / name, stat.S_ISDIR), original,
                         name, directory=True)
-    return len(entries)
+    return _report("directory", entries, {name: info.st_size
+                                          for name, info in inventory.items()})
+
+
+def verify_preview(root: Path) -> int:
+    """Check all six expected payload files; return their count on success."""
+    return inspect_preview(root)["file_count"]
 
 
 def _archive_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
@@ -318,8 +344,8 @@ def _check_local_header(source, info: zipfile.ZipInfo, limit: int) -> None:
         raise ValueError(f"Unexpected bytes after ZIP payload: {name}")
 
 
-def verify_archive(path: Path) -> int:
-    """Check a downloaded flat preview ZIP in place, without extracting it."""
+def inspect_archive(path: Path) -> dict:
+    """Verify a flat preview ZIP in place and return a portable inventory."""
     info = _require_type(path, stat.S_ISREG)
     if info.st_size > MAX_ARCHIVE_BYTES:
         raise ValueError("Preview archive is too large")
@@ -350,20 +376,34 @@ def verify_archive(path: Path) -> int:
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError,
             EOFError, zlib.error, UnicodeError) as error:
         raise ValueError(f"Invalid preview archive: {error}") from error
-    return len(entries)
+    return _report("zip", entries, {name: member.file_size
+                                   for name, member in members.items()},
+                   info.st_size)
+
+
+def verify_archive(path: Path) -> int:
+    """Check a downloaded flat preview ZIP in place, without extracting it."""
+    return inspect_archive(path)["file_count"]
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", action="store_true", help="Verify a downloaded ZIP without extracting")
+    parser.add_argument("--json", action="store_true", help="Print verified inventory as JSON")
     parser.add_argument("path", type=Path, help="Extracted preview directory, or ZIP with --zip")
     args = parser.parse_args(argv)
     try:
-        count = verify_archive(args.path) if args.zip else verify_preview(args.path)
+        report = inspect_archive(args.path) if args.zip else inspect_preview(args.path)
     except (OSError, ValueError) as error:
-        print(f"Preview verification failed: {error}")
+        # Keep the existing human-readable CLI contract. JSON consumers
+        # receive no inventory, including on a late verification failure.
+        print(f"Preview verification failed: {error}",
+              file=sys.stderr if args.json else sys.stdout)
         return 1
-    print(f"Preview verification passed: {count} files match SHA256SUMS.txt")
+    if args.json:
+        print(json.dumps(report, ensure_ascii=True))
+    else:
+        print(f"Preview verification passed: {report['file_count']} files match SHA256SUMS.txt")
     return 0
 
 
